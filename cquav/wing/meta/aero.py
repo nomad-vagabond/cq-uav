@@ -4,13 +4,12 @@ from time import time
 import re, os, csv, json
 from collections import namedtuple
 
-import pandas as pd
 import numpy as np
 from scipy.optimize import direct, minimize_scalar
 import cadquery as cq
 from OCP.GProp import GProp_GProps
 from OCP.BRepGProp import BRepGProp
-import splinecloud_scipy as scloud
+from splinecloud import load_model
 import matplotlib.pyplot as plt
 
 
@@ -49,7 +48,7 @@ XFOIL_DRAG_UNDERESTIMATE_ERROR = 0.14
 
 
 def inverse(v, scloud_func):
-    res = scloud_func.eval(v)
+    res = scloud_func(v)
     if res is np.nan:
         return 1e6
     
@@ -84,7 +83,7 @@ class NormalizedCoeffDistribution:
         self.ccls_by_ar_ns = self.get_linear_sweep_by_ar()
     
     def load_curves(self, collection):
-        return {ar: scloud.load_spline(curve_id) for ar, curve_id in collection.items()}
+        return {ar: load_model(curve_id) for ar, curve_id in collection.items()}
     
     def reduce_ar_range(self):
         self.ar_range = [self.ar_range[0], self.ar_range[-1]]
@@ -93,8 +92,8 @@ class NormalizedCoeffDistribution:
         def interp_ar(ar, ns):
             ar_left, ar_right = neighbor_ar(self.ar_range, ar)
             
-            ccls_left = self.curves[ar_left].eval(ns, extrapolate=True)
-            ccls_right = self.curves[ar_right].eval(ns, extrapolate=True)
+            ccls_left = self.curves[ar_left](ns, extrapolate="polynomial")
+            ccls_right = self.curves[ar_right](ns, extrapolate="polynomial")
             ccls = (ar-ar_left)*(ccls_right-ccls_left)/(ar_right-ar_left) + ccls_left
 
             return ccls
@@ -142,7 +141,7 @@ class WingSpanEfficiency:
     def load_curves(self, collection):
         curves = {}
         for ar, curve_id in collection.items():
-            curves[ar] = scloud.load_spline(curve_id)
+            curves[ar] = load_model(curve_id)
         
         return curves
     
@@ -153,8 +152,8 @@ class WingSpanEfficiency:
         def interp_ar(ar, tr):
             ar_left, ar_right = neighbor_ar(self.ar_range, ar)
             
-            delta_left = self.curves[ar_left].eval(tr, extrapolate=True)
-            delta_right = self.curves[ar_right].eval(tr, extrapolate=True)
+            delta_left = self.curves[ar_left](tr, extrapolate="polynomial")
+            delta_right = self.curves[ar_right](tr, extrapolate="polynomial")
             delta = (ar-ar_left)*(delta_right-delta_left)/(ar_right-ar_left) + delta_left
 
             return delta

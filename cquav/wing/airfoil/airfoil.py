@@ -2,15 +2,15 @@ import numpy as np
 from scipy.optimize import direct
 import cadquery as cq
 
-import splinecloud_scipy as scsp
+from splinecloud import load_model, load_subset
 
 
 class Airfoil:
 
     def __init__(self, profile_data):
         self.name = profile_data["name"]
-        self.profile = scsp.load_subset(profile_data["profile"])
-        self.profile_curve = scsp.load_spline(profile_data["profile_curve"][0])
+        self.profile_columns, self.profile = load_subset(profile_data["profile"])
+        self.profile_curve = load_model(profile_data["profile_curve"][0])
         self.profile_data = profile_data
         self.load_curves()
    
@@ -34,14 +34,16 @@ class Airfoil:
         return re_left, re_right
 
     def interpolated_coefficient(self, alpha, reynolds, coeff):
+        ## optimizers (scipy direct) pass a 1-element array: NumPy >= 2.5 refuses float() on it
+        alpha = float(np.squeeze(alpha))
         reynolds_round = int(reynolds*1e-3)*1000
         re0, re1 = self.get_reynolds_interval(reynolds_round)
 
-        c0 = float(self.curves[f"{coeff}_{re0}"].eval(alpha))
+        c0 = float(self.curves[f"{coeff}_{re0}"](alpha))
         if re0 == re1:
             return c0
 
-        c1 = float(self.curves[f"{coeff}_{re1}"].eval(alpha))
+        c1 = float(self.curves[f"{coeff}_{re1}"](alpha))
         c = c0 + (reynolds-re0)*(c1-c0)/(re1-re0)
 
         return c
@@ -58,7 +60,8 @@ class Airfoil:
     def load_curves(self):
         self.curves = {}
         for curve_name, curve_uid in self.profile_data["curves"].items():
-            self.curves[curve_name] = scsp.load_spline(curve_uid)
+            ## NaN outside the curve's domain: the optimizers below rely on it
+            self.curves[curve_name] = load_model(curve_uid, extrapolate="none")
 
     def cl_to_cd(self, alpha, reynolds):
         return float(self.eval_cl(alpha, reynolds)) / float(self.eval_cd(alpha, reynolds))

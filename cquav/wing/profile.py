@@ -43,7 +43,7 @@ class AirfoilSection:
         self.cm = self.get_profile_center_of_mass()
     
     def _setup_profile(self, thicken_sharp_tail):
-        profile_points = self.airfoil.profile.to_numpy()
+        profile_points = np.array(self.airfoil.profile, dtype=float)  # a copy: patched in place below
 
         self.sharp_tail = self._has_sharp_tail(profile_points)
         if self.sharp_tail and thicken_sharp_tail:

@@ -10,7 +10,7 @@ from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
 
 import cadquery as cq
 import numpy as np
-import splinecloud_scipy as sc
+from splinecloud import load_model, SplineCurve
 
 
 AIRFOILS_COLLECTION_JSON_FILE = Path(__file__).parent.parent/"wing"/"airfoil"/"airfoils_collection.json"
@@ -41,9 +41,10 @@ class AirfoilSection:
 
     @cached_property
     def spline(self):
-        if isinstance(self.profile_curve, sc.ParametricUnivariateSpline):
-            return self.profile_curve
-        return sc.load_spline(self.profile_curve)
+        curve = self.profile_curve
+        if not isinstance(curve, SplineCurve):
+            curve = load_model(curve)
+        return curve.spline  # the underlying parametric B-spline
 
     @staticmethod
     def _build_spline(knot_vector, control_points, degree):

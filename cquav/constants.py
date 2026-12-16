@@ -30,3 +30,6 @@ SPEED_OF_SOUND = 340 #[m/s]
 MACH = VELOCITY/SPEED_OF_SOUND
 
 DYN_AIR_PRESSURE = 0.5 * AIR_DENSITY * VELOCITY**2 ## dynamic pressure
+
+CL_OVERESTIMATE_ERROR = 0.12 # XFOIL gives too optimistic result
+CD_UNDERESTIMATE_ERROR = 0.14 # XFOIL gives too optimistic results

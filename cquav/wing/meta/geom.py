@@ -4,13 +4,12 @@ from time import time
 import re, os, csv, json
 from collections import namedtuple
 
-import pandas as pd
 import numpy as np
 from scipy.optimize import direct, minimize_scalar
 import cadquery as cq
 from OCP.GProp import GProp_GProps
 from OCP.BRepGProp import BRepGProp
-import splinecloud_scipy as scloud
+from splinecloud import load_model
 import matplotlib.pyplot as plt
 
 from ...constants import *
@@ -43,7 +42,7 @@ class Wing:
         
     def update_dimensions(self):
         self.area = 1e-6 * self.span**2 / self.ar # [m^2]
-        self.root_chord = 2 * self.area*1e6 / ((1+self.tr) * self.span) # root chord
+        self.root_chord = 2 * self.area*1e6 / ((1+self.tr) * self.span)
         self.tip_chord = self.root_chord * self.tr
 
     def update_aero_params(self):
@@ -52,8 +51,8 @@ class Wing:
         self.rel_aero_midspan = self.eval_relative_aero_midspan()
 
     def _load_curves(self):
-        self.k_alpha = scloud.load_spline(self.k_alpha_curve)
-        self.dk_alpha = scloud.load_spline(self.dk_alpha_curve)
+        self.k_alpha = load_model(self.k_alpha_curve)
+        self.dk_alpha = load_model(self.dk_alpha_curve)
     
     def _alpha_actual(self, alpha, delta=0):
         if self.dihedral == 0:
@@ -190,8 +189,8 @@ class Wing:
             return 1
         
         df = self.fuselage_diam/self.span
-        k_alpha = self.k_alpha.eval(df)
-        dk_alpha = self.dk_alpha.eval(df)
+        k_alpha = self.k_alpha(df)
+        dk_alpha = self.dk_alpha(df)
 
         taper_coeff = (1+3*df - df*(1-df)*self.tip_chord/self.fuselage_chord)/(1+df)**2
         

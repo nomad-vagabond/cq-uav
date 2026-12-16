@@ -7,7 +7,6 @@ from scipy.optimize import minimize_scalar, shgo, brentq, direct
 import cadquery as cq
 from OCP.GProp import GProp_GProps
 from OCP.BRepGProp import BRepGProp
-import splinecloud_scipy as scloud
 import matplotlib.pyplot as plt
 
 from .profiles.airfoil_section import AirfoilSection
@@ -21,8 +20,8 @@ class TwoSparWingConsole(Wing):
     """
     
     def __init__(self, ccls_surface, span_efficiency, root_airfoil, 
-                 tip_airfoil=None, span=2000, root_twist_angle=0, tip_twist_angle=0, dihedral=0,
-                 sweep_angle=None, chord_align_factor=0.0, aspect_ratio=9, taper_ratio=0.7, 
+                 tip_airfoil=None, span=None, root_chord=None, root_twist_angle=0, tip_twist_angle=0, dihedral=0,
+                 sweep_angle=None, chord_align_factor=0.0, aspect_ratio=None, taper_ratio=0.7, 
                  front_spar_rel_position=0.25, front_spar_thickness=None, 
                  rear_spar_rel_position=0.7, rear_spar_thickness=None,
                  shell_thickness=None, materials=None):
@@ -54,6 +53,20 @@ class TwoSparWingConsole(Wing):
                             "spar": <spar material instance"
                          }
         """
+
+        no_dimensions = span is None and root_chord is None and aspect_ratio is None
+        all_dimensions = all([span, root_chord, aspect_ratio])
+        if no_dimensions or all_dimensions:
+            raise ValueError("Two wing dimensions have to be specified out of these three: 'span', 'root_chord' and 'aspect_ratio'")
+
+        if root_chord and span:
+            aspect_ratio = 2*span/((1+taper_ratio)*root_chord)
+
+        elif root_chord and aspect_ratio:
+            span = root_chord*aspect_ratio*(1+taper_ratio)/2
+            print("span:", span)
+            print("aspect_ratio:", aspect_ratio)
+            print("root_chord:", root_chord)
 
         super().__init__(ccls_surface, span_efficiency, sweep_angle, aspect_ratio, span, root_airfoil, 
                          taper_ratio=taper_ratio, dihedral=dihedral)
@@ -474,8 +487,11 @@ class TwoSparWingConsole(Wing):
         root_airfoil = self.root_section.airfoil
         tip_airfoil = self.tip_section.airfoil
 
-        alpha_root = self._alpha_actual(alpha, delta+self.root_twist_angle)
-        alpha_tip = self._alpha_actual(alpha, delta+self.tip_twist_angle)
+        # alpha_root = self._alpha_actual(alpha, delta+self.root_twist_angle)
+        # alpha_tip = self._alpha_actual(alpha, delta+self.tip_twist_angle)
+
+        alpha_root = alpha + delta + self.root_twist_angle
+        alpha_tip = alpha + delta + self.tip_twist_angle
 
         reynolds_root = self.eval_reynolds(velocity, self.root_chord)
         reynolds_tip = self.eval_reynolds(velocity, self.tip_chord)
@@ -485,6 +501,9 @@ class TwoSparWingConsole(Wing):
 
         cl_root = root_airfoil.eval_cl(alpha_root, reynolds_root)
         cl_tip = tip_airfoil.eval_cl(alpha_tip, reynolds_tip)
+
+        # print("alpha_root, cl_root:", alpha_root, cl_root)
+        # print("alpha_tip, cl_tip:", alpha_tip, cl_tip)
 
         cl_prev = cl_root
         root_chord = self.root_chord*1e-3
@@ -504,7 +523,7 @@ class TwoSparWingConsole(Wing):
             cl_i_avg = (cl_i + cl_prev) / 2
             cl_prev = cl_i
 
-            w_i = dyn_airpressure * cl_i_avg * ccls_i * c_dihedral * root_chord
+            w_i = dyn_airpressure * cl_i_avg * ccls_i * c_dihedral * root_chord * (1-CL_OVERESTIMATE_ERROR)
             
             if compute_weight_load:
                 current_cut_mass = self._eval_components_cut_masses(dl*i*1e3)
@@ -555,8 +574,11 @@ class TwoSparWingConsole(Wing):
         root_airfoil = self.root_section.airfoil
         tip_airfoil = self.tip_section.airfoil
 
-        alpha_root = self._alpha_actual(alpha, delta+self.root_twist_angle)
-        alpha_tip = self._alpha_actual(alpha, delta+self.tip_twist_angle)
+        # alpha_root = self._alpha_actual(alpha, delta+self.root_twist_angle)
+        # alpha_tip = self._alpha_actual(alpha, delta+self.tip_twist_angle)
+
+        alpha_root = alpha + delta + self.root_twist_angle
+        alpha_tip = alpha + delta + self.tip_twist_angle
 
         reynolds_root = self.eval_reynolds(velocity, self.root_chord)
         reynolds_tip = self.eval_reynolds(velocity, self.tip_chord)
@@ -586,13 +608,13 @@ class TwoSparWingConsole(Wing):
             chord_i_avg = (chord_i + chord_prev) / 2
             chord_prev = chord_i
 
-            drag0_i = dyn_airpressure * cd0_i_avg * chord_i_avg * dl
+            drag0_i = dyn_airpressure * cd0_i_avg * chord_i_avg * dl * (1+CD_UNDERESTIMATE_ERROR)
             zero_drag_force += drag0_i
 
         cdi = self.induced_drag_coefficient(alpha_root)
         induced_drag_force = dyn_airpressure * cdi * self.area*0.5
         
-        return (zero_drag_force + induced_drag_force) * INCREASED_DRAG_FACTOR
+        return (zero_drag_force + induced_drag_force) #* INCREASED_DRAG_FACTOR
 
     def eval_bend_deflection(self, alpha, velocity, relative=False,
             delta=0, n=20, load_factor=1, compute_weight_load=True, g=STANDARD_GRAVITY, verbose=False,
@@ -906,3 +928,14 @@ class TwoSparWingConsole(Wing):
         axs[2].plot(alpha_vals, LF_to_DF_vals, 'tab:green')
         axs[2].set_title('Aerodynamic quality')
         axs[2].grid()
+
+
+    def get_aero_coeffs_by_alpha(self, velocity, n=100):
+        alpha_vals = np.arange(-6, 19, 0.5)
+        dyn_airpressure = 0.5 * AIR_DENSITY * velocity**2
+
+        Cl_vals = np.array([self.eval_lift_force(aoa, velocity) for aoa in alpha_vals])*2/(dyn_airpressure*self.area)
+        Cd_vals = np.array([self.eval_drag_force(aoa, velocity) for aoa in alpha_vals])*2/(dyn_airpressure*self.area)
+
+        return alpha_vals, Cl_vals, Cd_vals
+

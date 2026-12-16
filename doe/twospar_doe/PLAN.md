@@ -354,3 +354,68 @@ doe/twospar_doe/
 4. Write `run_doe.py`. Do a smoke run on the 16 corner points (the extremes of all four
    factors) to measure runtime and catch OCC failures. Then run the full grid.
 5. Write `analyze.py` and produce the figures.
+
+**Progress (2026-12-16):** steps 1–5 done.
+
+- Smoke run: 16/16 corners ok, ~2.8 s each in a single process.
+- Full grid: 500/500 ok in 6.7 min with 8 worker processes, giving 10 500 station rows with no NaNs.
+- ∫m′ agrees with the CAD mass within 0.054 %.
+- The dimensionless EI_x at the root agrees across the five areas within 2e-5, and the
+  dimensionless mass within 3e-7.
+- Result ranges: console mass 0.049–1.72 kg, root EI_x 2.0–8 088 N·m².
+
+## 10. Findings
+
+Figures are in `results/figures/` and tables in `results/tables/`. They are produced by
+`analyze.py`.
+
+**1. The data set collapses onto three one-variable functions** (`collapse_local_thickness.png`).
+
+Every section is the root NACA 4412 scaled to its local chord c, with spars of fixed
+thickness t at fixed chord fractions. Therefore:
+
+```
+EI_x(z) = E_foam · c(z)⁴ · F(τ_loc)      m′(z) = ρ_foam · c(z)² · G(τ_loc)      τ_loc = t_front / c(z)
+```
+
+- All 10 500 stations fall on single curves F, G and the spar share of EI_x.
+- The spread is within 2e-4, and points that share a τ_loc agree within 3e-5.
+- `tables/section_functions.csv` tabulates F, the matching function for EI_y, G and the
+  spar share for τ_loc = 0.25–10 %.
+- Together with c(η) = c_r (1 − (1 − TR) η) and t = τ c_r, this table *is* the surrogate
+  for this airfoil, spar layout and material pair.
+
+**2. S and AR do not change the dimensionless results** (`invariance_check.png`).
+
+- S is a pure scale: EI ∝ S² and mass ∝ S^1.5.
+- AR only stretches the span (L / c_r = AR (1 + TR) / 4). EI(η)/(E_foam c_r⁴) is the
+  same for every AR, and mass/(ρ_foam c_r² L) depends only on TR and τ.
+- Root EI_x/(E_foam c_r⁴) depends on τ alone.
+- In dimensional terms, TR and AR matter through c_r ∝ √(S / AR) / (1 + TR): root
+  EI ∝ c_r⁴ (`main_effects.png`).
+
+**3. The spars dominate the stiffness, the foam dominates the mass** (`spar_share.png`,
+`heatmaps_TR_tau.png`).
+
+- Spar share of EI_x at the root: 60 % at τ = 0.25 % and 92 % at τ = 2 %. It rises
+  towards the tip, where τ_loc grows.
+- Spar share of the mass: only 9–55 %.
+- Going from τ = 0.25 % to 2 % multiplies root EI_x by 5.2 and the console mass by about
+  1.7 (geometric means).
+
+**4. Tip-to-root rigidity is set by the taper ratio,** exactly
+EI_tip / EI_root = TR⁴ · F(τ/TR) / F(τ). It is above TR⁴ because the constant-thickness
+spar is relatively thicker at the tip:
+
+- TR 0.2: 0.005–0.007, i.e. 3.4–4.6 × TR⁴;
+- TR 0.8: 0.47–0.50, i.e. 1.15–1.2 × TR⁴.
+
+**Consequences for later studies.** S and AR need not be DOE factors for section
+properties; a few levels suffice as a check. The factors that actually change F and G
+should be varied instead:
+
+- airfoil (thickness, camber);
+- spar positions;
+- rear/front thickness ratio;
+- material ratios E_spar/E_foam and ρ_spar/ρ_foam;
+- shell thickness.

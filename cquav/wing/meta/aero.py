@@ -1,7 +1,7 @@
 from math import sin, cos, tan, sqrt, pi, exp, acos
 from copy import deepcopy
 from time import time
-import re, os, csv, json
+import re, os, csv, json, warnings
 from collections import namedtuple
 
 import numpy as np
@@ -56,16 +56,25 @@ def inverse(v, scloud_func):
 
 
 def neighbor_ar(ar_range, ar):
-    ar_range_ = deepcopy(ar_range)
-    ar_range_.append(ar)
-    ar_range_ = sorted(ar_range_)
-    ind = ar_range_.index(ar)
-    if ind == 0:
-        return ar_range[0], ar_range[1]
-    elif ind >= len(ar_range_)-1:
-        return ar_range[-1], ar_range[-1]
+    """
+    Returns the two aspect ratios of `ar_range` to interpolate between for `ar`.
+    Outside the range, returns the two outermost values (linear extrapolation) and warns.
+    """
+    ar_range = sorted(ar_range)
+    if ar < ar_range[0] or ar > ar_range[-1]:
+        warnings.warn(
+            f"Aspect ratio {ar} is outside the data range [{ar_range[0]}, {ar_range[-1]}]: "
+            "extrapolating linearly from the two outermost curves.",
+            stacklevel=3,
+        )
 
-    return ar_range_[ind-1], ar_range_[ind+1]
+    if ar <= ar_range[0]:
+        return ar_range[0], ar_range[1]
+    if ar >= ar_range[-1]:
+        return ar_range[-2], ar_range[-1]
+
+    ind = int(np.searchsorted(ar_range, ar, side="right"))
+    return ar_range[ind-1], ar_range[ind]
 
 
 class NormalizedCoeffDistribution:

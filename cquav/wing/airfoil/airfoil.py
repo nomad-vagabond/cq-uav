@@ -12,7 +12,7 @@ class Airfoil:
         self.profile_columns, self.profile = load_subset(profile_data["profile"])
         self.profile_curve = load_model(profile_data["profile_curve"][0])
         self.profile_data = profile_data
-        self.load_curves()
+        self._curves = None  ## aerodynamic polars, loaded on first use (geometry needs only the profile)
    
     def __repr__(self):
         return f"Airfoil-{self.name}"
@@ -57,11 +57,20 @@ class Airfoil:
     def eval_cm(self, alpha, reynolds):
         return self.interpolated_coefficient(alpha, reynolds, "CM")
 
+    @property
+    def curves(self):
+        if self._curves is None:
+            self.load_curves()
+
+        return self._curves
+
     def load_curves(self):
-        self.curves = {}
+        curves = {}
         for curve_name, curve_uid in self.profile_data["curves"].items():
             ## NaN outside the curve's domain: the optimizers below rely on it
-            self.curves[curve_name] = load_model(curve_uid, extrapolate="none")
+            curves[curve_name] = load_model(curve_uid, extrapolate="none")
+
+        self._curves = curves
 
     def cl_to_cd(self, alpha, reynolds):
         return float(self.eval_cl(alpha, reynolds)) / float(self.eval_cd(alpha, reynolds))

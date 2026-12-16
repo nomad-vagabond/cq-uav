@@ -11,6 +11,7 @@ import matplotlib.pyplot as plt
 
 from .profiles.airfoil_section import AirfoilSection
 from .meta.geom import Wing
+from .composite_section import FaceProperties, PartSection, CompositeSection, section_faces
 from ..constants import *
 
 
@@ -46,6 +47,8 @@ class TwoSparWingConsole(Wing):
             @rear_spar_thickness - rear spar thickness
             @shell_thickness - thikness of the wing console shell, [mm]. 
                                If shell_thickness == None - no shell will be constructed
+            @ccls_surface, @span_efficiency - aerodynamic metamodels; both may be None for a
+                               geometry-only console (aerodynamic methods are then unavailable)
             @materials - dictionary with materials for each part of the wing structure in the next form:
                          {
                             "shell": <shell material instance>,
@@ -156,13 +159,16 @@ class TwoSparWingConsole(Wing):
         self.rear_spar = self.build_spar_body(self.rear_spar_rel_position, self.rear_spar_thickness)
         self.foam = self.build_foam_body()
         
-        x_ac, z_ac = self.console_lift_force_position()
-        self.aero_center = (
-            cq.Workplane()
-            .workplane(offset=z_ac)
-            .move(x_ac, 0)
-            .sphere(5)
-        )
+        if self.has_aero:
+            x_ac, z_ac = self.console_lift_force_position()
+            self.aero_center = (
+                cq.Workplane()
+                .workplane(offset=z_ac)
+                .move(x_ac, 0)
+                .sphere(5)
+            )
+        else:
+            self.aero_center = None
 
         self.original_parts = {
             "_airfoil_body": self._airfoil_body,
@@ -176,8 +182,10 @@ class TwoSparWingConsole(Wing):
             "rear_spar",
             "foam",
             "_airfoil_body",
-            "aero_center"
         ]
+
+        if self.aero_center is not None:
+            self.transformed_parts.append("aero_center")
 
         if self.shell_thickness:
             self.shell = self.build_outset_shell()
@@ -316,6 +324,7 @@ class TwoSparWingConsole(Wing):
         return front_spar_moment + rear_spar_moment + shell_moment
 
     def get_aero_center(self):
+        self._require_aero("get_aero_center")
         ac = self.aero_center.vals()[0].Center()
         return ac.x, ac.y, ac.z
 
@@ -323,13 +332,24 @@ class TwoSparWingConsole(Wing):
         return self.get_aero_center()[0]
 
     ## Mass properties
+    @staticmethod
+    def solid_volume(solid, eps=VOLUME_INTEGRATION_TOLERANCE):
+        """
+        Volume of a solid [mm^3] by OCC's adaptive integration. Solid.Volume() integrates
+        with a fixed order and is inaccurate on the lofted B-spline bodies (up to -28 %
+        for the airfoil body of a straight console).
+        """
+        properties = GProp_GProps()
+        BRepGProp.VolumeProperties_s(solid.wrapped, properties, eps)
+
+        return properties.Mass()
+
+    def get_components_volume(self, components):
+        ## a body may consist of several solids (the spars split the foam into three)
+        return sum(self.solid_volume(solid) for c in components for solid in c.solids().vals())
+
     def get_components_mass(self, components, material):
-        volume = 0
-        
-        for c in components:
-            volume += c.solids().vals()[0].Volume()
-            
-        return volume * (1e-3)**3 * material.density
+        return self.get_components_volume(components) * (1e-3)**3 * material.density
     
     def get_spars_mass(self):
         return self.get_components_mass([self.front_spar, self.rear_spar], self.spar_material)
@@ -377,16 +397,16 @@ class TwoSparWingConsole(Wing):
         elif type(components) == str:
             components = [self.original_parts[components]]
 
-        max_chord = max(self.root_section.chord, self.tip_section.chord)
-
-        max_x = max([shape.vals()[0].BoundingBox().xlen for shape in components])
-        max_y = max([shape.vals()[0].BoundingBox().ylen for shape in components])
+        ## the cut box covers all components: centred on their common bounding box
+        ## (a box centred at the origin misses parts away from it, e.g. the spars)
+        bb = cq.Compound.makeCompound([v for shape in components for v in shape.vals()]).BoundingBox()
 
         cutbox = (
             cq.Workplane()
             .workplane(offset=offset)
-            .rect(max_x*2.5, max_y*2.5) ## slighly increase required size of the cut box
-            .extrude(self.length)
+            .center(bb.center.x, bb.center.y)
+            .rect(bb.xlen*2.5, bb.ylen*2.5) ## slighly increase required size of the cut box
+            .extrude(bb.zmax - offset + 1)
         )
         
         wp = cq.Workplane()
@@ -408,7 +428,8 @@ class TwoSparWingConsole(Wing):
     @classmethod
     def eval_section_inertia_moments(self, body, selector="start"):
         """
-        Evaluates moments of inartia of the component section
+        Evaluates moments of inartia of the component section (all selected faces together,
+        about their common centroid; single material)
         
         @body: cq.Workplane containing solid
         """
@@ -419,7 +440,7 @@ class TwoSparWingConsole(Wing):
         elif selector == "end":
             selector = ">Z"
             
-        section_occ = body.faces(selector).toOCC()
+        section_occ = cq.Compound.makeCompound(body.faces(selector).vals()).wrapped
         
         properties = GProp_GProps()
         BRepGProp.SurfaceProperties_s(section_occ, properties)
@@ -437,7 +458,7 @@ class TwoSparWingConsole(Wing):
         @body: cq.Workplane containing solid
         """
                    
-        section_occ = body.section(height).toOCC()
+        section_occ = cq.Compound.makeCompound(body.section(height).faces().vals()).wrapped
         properties = GProp_GProps()
         BRepGProp.SurfaceProperties_s(section_occ, properties)
         matrix_of_inertia = properties.MatrixOfInertia()
@@ -446,8 +467,50 @@ class TwoSparWingConsole(Wing):
         
         return Ixx, Iyy, Izz
     
+    ## Section properties
+    def structural_parts(self):
+        """
+        Structural parts of the console in its own (untransformed) coordinate system,
+        with their materials: {name: (cq.Workplane, material)}
+        """
+        parts = {
+            "front_spar": (self.original_parts["front_spar"], self.spar_material),
+            "rear_spar": (self.original_parts["rear_spar"], self.spar_material),
+            "foam": (self.original_parts["foam"], self.foam_material),
+        }
+        if self.shell_thickness:
+            parts["shell"] = (self.original_parts["shell"], self.shell_material)
+
+        missing = [name for name, (_, material) in parts.items() if material is None]
+        if missing:
+            raise ValueError(f"No material assigned to: {', '.join(missing)}")
+
+        return parts
+
+    def eval_section_rigidity(self, z, rel_tol=1e-6):
+        """
+        Equivalent properties of the console cross-section cut by the plane parallel to the
+        root at the span coordinate z [mm] (0 at the root, self.length at the tip).
+
+        Returns a CompositeSection: the transformed-section rigidities EI_x, EI_y, EI_xy
+        [N*m^2] of all parts (spars, foam and shell, if any) about the common neutral axis
+        (x_na, y_na) [mm], the linear mass [kg/m] and the faces of every part.
+        The end planes are cut slightly inside the body (rel_tol * length) to avoid cutting
+        exactly on the root and tip faces.
+        """
+        eps = rel_tol * self.length
+        z = min(max(z, eps), self.length - eps)
+
+        parts = {
+            name: PartSection(name, material, [FaceProperties.from_face(f) for f in section_faces(body, z)])
+            for name, (body, material) in self.structural_parts().items()
+        }
+
+        return CompositeSection(parts, z=z)
+
     def eval_aero_midspan(self, alpha, velocity, delta=0, n=100):
         """Calculates span offset where the total console lift force is applied"""
+        self._require_aero("eval_aero_midspan")
         
         root_airfoil = self.root_section.airfoil
         tip_airfoil = self.tip_section.airfoil
@@ -482,6 +545,7 @@ class TwoSparWingConsole(Wing):
     def eval_lift_force(self, alpha, velocity, delta=0, n=20, load_container=None,
             compute_weight_load=False, load_factor=1, g=STANDARD_GRAVITY):
 
+        self._require_aero("eval_lift_force")
         length = self.length * 1e-3
         dl = length / n
         root_airfoil = self.root_section.airfoil
@@ -619,10 +683,23 @@ class TwoSparWingConsole(Wing):
     def eval_bend_deflection(self, alpha, velocity, relative=False,
             delta=0, n=20, load_factor=1, compute_weight_load=True, g=STANDARD_GRAVITY, verbose=False,
             extra_tip_lift_force=0, extra_tip_lift_force_arm=0, extra_tip_g_force=0, extra_tip_g_force_arm=0):
+        """
+        Tip deflection and maximum spar bending stress of the console under the aerodynamic
+        (and weight) load, integrated over n span slices.
+
+        The section rigidity at every slice boundary comes from eval_section_rigidity:
+        all parts (spars, foam, shell) about their common neutral axis. The vertical
+        curvature is M / EI_x_effective; the spar stress is the unsymmetric-bending stress
+        at the corners of the spar sections.
+
+        Returns (tip deflection [mm], max spar stress [MPa]), or the deflection relative to
+        the console length if relative=True.
+        """
 
         length = self.length * 1e-3
         extra_tip_lift_force_arm = extra_tip_lift_force_arm*1e-3
         extra_tip_g_force_arm = extra_tip_g_force_arm*1e-3
+        dl = length / n
 
         ## calculate aerodynamic loads on the wingspan sections
         lift_force_eval_time = time()
@@ -632,114 +709,55 @@ class TwoSparWingConsole(Wing):
         if verbose:
             print("lift_force_eval_time:", time() - lift_force_eval_time)
 
-        inertia_moments_eval_time = time()
-        ## compute console longeron section moments of ineria and console specific weights
-        I = {}
-        E = self.spar_material.tensile_modulus
-        RMC = {}
-        Ymax = {}
-        prev_cut_mass = 0
+        ## section properties at the slice boundaries: station i is at z = (i-1)*dl
+        sections_eval_time = time()
+        sections = {i: self.eval_section_rigidity((i-1)*dl*1e3) for i in range(1, n+2)}
 
-        I[1] = (self.eval_section_inertia_moments(self.original_parts['front_spar'], selector="start") + 
-                self.eval_section_inertia_moments(self.original_parts['rear_spar'], selector="start"))
-        
-        Ymax[1] = max(self._get_section_max_offsets(self.front_spar, selector="start")[1], 
-                      self._get_section_max_offsets(self.rear_spar, selector="start")[1])
+        if compute_weight_load:
+            for i in range(1, n+1):
+                ## slice weight per unit length from the linear mass at both slice ends
+                slice_linear_mass = (sections[i].linear_mass + sections[i+1].linear_mass) / 2
+                W[i] -= slice_linear_mass * g * load_factor
 
-        I_foam = self.eval_section_inertia_moments(self.original_parts['foam'], selector="start")
-        EI_foam = self.foam_material.tensile_modulus * I_foam[0]
-
-        if self.shell_thickness:
-            I_shell = self.eval_section_inertia_moments(self.original_parts['shell'], selector="start")
-            EI_shell = self.shell_material.tensile_modulus * I_shell[0]
-        else:
-            I_shell = 0
-            EI_shell = 0
-        
-        RMC[1] = E*I[1][0]/(EI_foam + EI_shell + E*I[1][0])
-
-        dl = length / n
-        for i in range(1, n+1):
-            front_spar_cut = self.length_cut(dl*i*1e3, components='front_spar')
-            rear_spar_cut = self.length_cut(dl*i*1e3, components='rear_spar')
-
-            I[i+1] = (self.eval_section_inertia_moments(front_spar_cut, selector="end") + 
-                      self.eval_section_inertia_moments(rear_spar_cut, selector="end"))
-
-            # evaluate reduced moment coefficient
-            foam_cut = self.length_cut(dl*i*1e3, components='foam')
-            I_foam = self.eval_section_inertia_moments(foam_cut, selector="end")
-            EI_foam = self.foam_material.tensile_modulus * I_foam[0]
-
-            if self.shell_thickness:
-                shell_cut = self.length_cut(dl*i*1e3, components='shell')
-                I_shell = self.eval_section_inertia_moments(shell_cut, selector="end")
-                EI_shell = self.shell_material.tensile_modulus * I_shell[0]
-                
-            else:
-                I_shell = 0
-                EI_shell = 0
-
-            RMC[i+1] = E*I[i+1][0]/(EI_foam + EI_shell + E*I[i+1][0])
-            Ymax[i+1] = max(self._get_section_max_offsets(self.front_spar, selector="end")[1], 
-                            self._get_section_max_offsets(self.rear_spar, selector="end")[1])
-            
-            if compute_weight_load:
-                current_cut_mass = self._eval_components_cut_masses(dl*i*1e3, 
-                    front_spar_cut=front_spar_cut, rear_spar_cut=rear_spar_cut, foam_cut=foam_cut
-                )
-
-                console_section_specific_weight = (current_cut_mass - prev_cut_mass) * g * load_factor / dl
-                W[i] -= console_section_specific_weight
-                prev_cut_mass = current_cut_mass
-                
         if verbose:
-            print("inertia_moments_eval_time:", time() - inertia_moments_eval_time)
+            print("sections_eval_time:", time() - sections_eval_time)
 
+        def bending_moment(i):
+            ## bending moment at station i from the loads of the slices outboard of it
+            M = ((length - (i-1)*dl + extra_tip_lift_force_arm) * extra_tip_lift_force
+                 - (length - (i-1)*dl + extra_tip_g_force_arm) * extra_tip_g_force)
+            for j in range(i, n+1):
+                M += (j-i) * W[j] * dl**2 + W[j] * dl**2 / 2
+
+            return M
+
+        ## integrate the slope and the deflection from the root to the tip
         delta_eval_time = time()
-        ## integrate bend deflection caused by aerodynamic and weight loads, acting in opposite direction
-        delta_sum = 0
-        theta_prev = 0
-        delta_prev = 0
+        M = {i: bending_moment(i) for i in range(1, n+2)}
+        spar_names = ("front_spar", "rear_spar")
+
+        slope = 0
+        tip_deflection = 0
         max_bend_stress = 0
         for i in range(1, n+1):
-            Mi_extra_lift_start = (length - (i-1)*dl + extra_tip_lift_force_arm) * extra_tip_lift_force
-            Mi_extra_lift_end = (length - (i)*dl + extra_tip_lift_force_arm) * extra_tip_lift_force
-            Mi_extra_g_start = (length - (i-1)*dl + extra_tip_g_force_arm) * extra_tip_g_force
-            Mi_extra_g_end = (length - (i)*dl + extra_tip_g_force_arm) * extra_tip_g_force
+            curvature_start = M[i] / sections[i].EI_x_effective
+            curvature_end = M[i+1] / sections[i+1].EI_x_effective
+            slope_increment = dl * (curvature_start + curvature_end) / 2
 
-            Mi_start = Mi_extra_lift_start - Mi_extra_g_start
-            Mi_end = Mi_extra_lift_end - Mi_extra_g_end
+            tip_deflection += dl * (2*slope + slope_increment) / 2
+            slope += slope_increment
 
-            for j in range(i, n+1):
-                ## sum all momments starting from the begining of the current section to the tip
-                Mi_start += (j-i) * W[j] * dl**2 + W[j] * dl**2 / 2
-                ## sum all momments starting from the end of the current section to the tip
-                Mi_end += (j-i) * W[j+1] * dl**2 + W[j+1] * dl**2 / 2
-
-            Ixx_start = I[i][0] * (1e-3)**4
-            Ixx_end = I[i+1][0] * (1e-3)**4
-            RMC_avg = (RMC[i] + RMC[i+1])/2
-
-            theta_i = dl * RMC_avg * (Mi_start/(E * Ixx_start) + Mi_end/(E * Ixx_end)) / 2
-            delta_i = delta_prev + dl * (theta_prev + theta_i) / 2
-
-            bend_stress = Mi_start * RMC[i] * Ymax[i]*(1e-3) / Ixx_start ## Pa
+            bend_stress = max(sections[i].max_abs_stress(name, M[i]) for name in spar_names) ## Pa
             max_bend_stress = max(max_bend_stress, bend_stress)
-
-            theta_prev = theta_i
-            delta_prev = delta_i
-
-            delta_sum += delta_i
 
         if verbose:  
             print("delta_eval_time:", time() - delta_eval_time)
             print()
 
         if relative:
-            return delta_sum / length, max_bend_stress*1e-6
+            return tip_deflection / length, max_bend_stress*1e-6
 
-        return delta_sum * 1e3, max_bend_stress*1e-6 ## [mm], [MPa]
+        return tip_deflection * 1e3, max_bend_stress*1e-6 ## [mm], [MPa]
     
     def _get_section_max_offsets(self, body, selector="end"):
         """

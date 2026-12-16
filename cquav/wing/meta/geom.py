@@ -16,15 +16,25 @@ from ...constants import *
 
 
 class Wing:
+    """
+    Wing geometry and metamodel-based aerodynamics.
+
+    `ccls_surface` and `span_efficiency` may be None for a geometry-only wing
+    (e.g. for structural studies outside the range of the aerodynamic data):
+    aerodynamic parameters are then not evaluated, and aerodynamic methods
+    raise a RuntimeError.
+    """
     
     k_alpha_curve = "spl_yEjpFluF2H1i"
     dk_alpha_curve = "spl_EY51y783x087"
+
+    ## SplineCloud curves shared by all instances, loaded on first use
+    _curve_cache = {}
     
     def __init__(self, ccls_surface, span_efficiency, sweep_angle, aspect_ratio, span, airfoil, 
                  taper_ratio=0.75, fuselage_diam=0, fuselage_nose_offset=0, dihedral=0, velocity=VELOCITY):
         self.ccls_surface = ccls_surface
         self.se = span_efficiency
-        self._load_curves()
         
         self.airfoil = airfoil
         self.ar = aspect_ratio
@@ -45,14 +55,40 @@ class Wing:
         self.root_chord = 2 * self.area*1e6 / ((1+self.tr) * self.span)
         self.tip_chord = self.root_chord * self.tr
 
+    @property
+    def has_aero(self):
+        return self.ccls_surface is not None and self.se is not None
+
+    def _require_aero(self, what="this method"):
+        if not self.has_aero:
+            raise RuntimeError(
+                f"{type(self).__name__} was built without aerodynamic data "
+                f"(ccls_surface / span_efficiency is None): {what} is not available."
+            )
+
     def update_aero_params(self):
+        if not self.has_aero:
+            self.CCLS_avg = self.CCLS_avg_console = self.rel_aero_midspan = None
+            return
+
         self.CCLS_avg = self.average_scaled_lift_coefficient()
         self.CCLS_avg_console = self.average_scaled_lift_coefficient(offset=self.fuselage_diam/self.span)
         self.rel_aero_midspan = self.eval_relative_aero_midspan()
 
-    def _load_curves(self):
-        self.k_alpha = load_model(self.k_alpha_curve)
-        self.dk_alpha = load_model(self.dk_alpha_curve)
+    @classmethod
+    def _load_curve(cls, curve_id):
+        if curve_id not in cls._curve_cache:
+            cls._curve_cache[curve_id] = load_model(curve_id)
+
+        return cls._curve_cache[curve_id]
+
+    @property
+    def k_alpha(self):
+        return self._load_curve(self.k_alpha_curve)
+
+    @property
+    def dk_alpha(self):
+        return self._load_curve(self.dk_alpha_curve)
     
     def _alpha_actual(self, alpha, delta=0):
         if self.dihedral == 0:
@@ -78,6 +114,7 @@ class Wing:
     
     def lift_force(self, alpha, delta=0, velocity=VELOCITY):
         ## calculate net lift force
+        self._require_aero("lift_force")
         alpha_ = self._alpha_actual(alpha, delta)
         cl = self.airfoil.eval_cl(alpha_, self.reynolds)
         c_dihedral = cos(self.dihedral * pi/180)
@@ -88,6 +125,7 @@ class Wing:
         return dyn_airpressure * rect_wing_area * cl * self.CCLS_avg * c_dihedral
     
     def mean_lift_coefficient(self, alpha):
+        self._require_aero("mean_lift_coefficient")
         cl = self.airfoil.eval_cl(alpha, self.reynolds)
         c_dihedral = cos(self.dihedral * pi/180)
         
@@ -112,6 +150,7 @@ class Wing:
         return dyn_airpressure * self.area * (cd0+cdi)
       
     def induced_drag_coefficient(self, alpha, delta=0):
+        self._require_aero("induced_drag_coefficient")
         alpha_ = self._alpha_actual(alpha, delta)
         d = self.se.eval(self.ar, self.tr)
         cl = self.CCLS_avg*self.airfoil.eval_cl(alpha_, self.reynolds)
@@ -120,6 +159,7 @@ class Wing:
         
     def eval_relative_aero_midspan(self, n=100):
         """Calculates relative span coordinate where the total console lift force is applied"""
+        self._require_aero("eval_relative_aero_midspan")
         ns_vals = np.linspace(0, 1, n) ## normalized half span coords
         dy = 1/len(ns_vals)
 
@@ -135,6 +175,7 @@ class Wing:
         return rel_midspan
     
     def average_scaled_lift_coefficient(self, offset=0, n=100):
+        self._require_aero("average_scaled_lift_coefficient")
         half_area_norm = (1+self.tr)/2
         ns_vals = np.linspace(offset, 1, n) ## normalized half span coords
         dy = 1/len(ns_vals)
@@ -143,6 +184,7 @@ class Wing:
         return CCLS_area/1.0 # average CCLS
         
     def console_lift_force_position(self):
+        self._require_aero("console_lift_force_position")
         midspan = 0.5 * self.span * self.rel_aero_midspan
         
         return tan(self.sweep_angle * pi/180)*midspan + 0.25*self.aero_mid_chord, midspan
@@ -150,6 +192,7 @@ class Wing:
     @property
     def aero_mid_chord(self):
         ## mid aero chord computed based on the lift distribution
+        self._require_aero("aero_mid_chord")
         tr_midspan = 1 - self.rel_aero_midspan*(1-self.tr)
         
         return self.root_chord * tr_midspan

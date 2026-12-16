@@ -230,8 +230,9 @@ areas collapse onto one set of curves:
 
 ## 7. Phase 0: fixes in `TwoSparWingConsole` / `Wing`
 
-These were found by probing a TR 0.6 / AR 8 / 3 mm console. All are fixed in the library,
-not worked around in the study:
+Fixes 1–8 were found by probing a TR 0.6 / AR 8 / 3 mm console, 9–11 during the validation.
+All are fixed in the library, not worked around in the study. **Status: implemented and
+validated** (see the validation results below).
 
 | # | Defect | Effect | Fix |
 |---|---|---|---|
@@ -243,6 +244,9 @@ not worked around in the study:
 | 6 | `neighbor_ar` beyond the data's AR range returns `(AR_max, AR_max)` | `ZeroDivisionError` for AR > 10 | Use the two outermost curves (linear extrapolation), with a warning |
 | 7 | Construction requires the aero metamodel: `update_aero_params()` and the aero-centre marker | A geometry-only console can't be built for TR/AR outside the lift data (TR 0.5–0.7, AR 6–10) | `ccls_surface` and `span_efficiency` become optional (`None`). Aero parameters and the marker are then skipped, and aero methods raise a clear error |
 | 8 | `Wing._load_curves()` downloads 2 SplineCloud curves on **every** construction | One download pair per configuration | Load once per process (class-level cache) |
+| 9 | `Solid.Volume()` integrates the lofted B-spline solids with a fixed order | Airfoil body volume −28 % on a TR 1.0 console, foam −0.4 % | Adaptive integration (`VolumeProperties_s` with `VOLUME_INTEGRATION_TOLERANCE` in constants) |
+| 10 | `length_cut` centres its cut box at x = 0 and sizes it from each part's own bounding box | **The spars are never cut**: the old bending code used the spar tip face at every station and put the whole spar weight into the first slice | Box centred on the common bounding box of the parts |
+| 11 | `Airfoil` downloads all 15 polars on construction | A geometry-only console waits for 17 downloads (minutes when the API is slow) | Polars load on first use |
 | — | Checked, not a bug: `delta_sum` in `eval_bend_deflection` is the tip deflection (`theta_i`/`delta_i` are increments) | — | Variables renamed for clarity |
 
 ### Validation of the fixes
@@ -261,6 +265,32 @@ not worked around in the study:
   across all five areas to numerical precision (section 2.1).
 - **Regression.** The `twospar_wing` notebook must still run. Its stats change where the
   fixes apply (foam mass, deflection, stress), and the changes go into the report.
+
+### Validation results (2026-12-16)
+
+| Check | Result |
+|---|---|
+| Two rectangles, E = 7 GPa / 25 MPa, vs. hand calculation | x_na, y_na, EI_x, EI_y, EI_xy agree to ~1e-15; OCC's product-of-inertia sign confirmed on a triangle |
+| Spar I_x on a TR 1.0 console | Within t·h̄³/12 ≤ I_x ≤ t·h_max³/12 (h̄ = A/t, 0.004 % above the lower bound) |
+| Planar section vs. `length_cut` end face | Equal to 1e-13 for both spars and the foam (after fix 10) |
+| ∫m′ (21 stations) vs. CAD mass | +0.006 %, +0.031 %, −0.002 % on three corner consoles; body − spars − foam volume ≈ 1e-12 (after fix 9) |
+| Similarity, S = 0.25 / 0.75 / 1.25 m² | EI_x / (E_foam c_r⁴) identical to 7 digits at η = 0, 0.5, 0.95 |
+| Geometry-only console, AR 12 / TR 0.2 | Builds in 0.2 s; aero methods raise a clear error |
+| Runtime | 21 sections ≈ 2.4 s per console |
+| Notebook regression | Runs; only the 4 pre-existing errors (`.shell` with no shell, outset-shell failure for dissimilar airfoils) |
+
+Notebook stats before → after the fixes (spar mass and lift force unchanged):
+
+| Cell | Console mass [kg] | Foam mass [kg] | Relative tip deflection | Max spar stress [MPa] |
+|---|---|---|---|---|
+| 53 (NACA 4415, 2800 mm, 4/4 mm) | 0.320 → 0.655 | 0.057 → 0.393 | 11.2 % → 3.46 % | 44.8 → 16.7 |
+| 102 (NACA 4412, 2150 mm, 3/2 mm) | 0.217 → 0.345 | 0.022 → 0.150 | 5.10 % → 1.84 % | 79.8 → 35.5 |
+| 124 | 0.342 → 0.633 | 0.050 → 0.340 | 2.04 % → 0.70 % | 47.7 → 20.3 |
+| 136 (NACA 4415/4412, 2/2 mm) | 0.196 → 0.344 | 0.025 → 0.174 | 7.24 % → 1.43 % | 114.3 → 30.3 |
+
+The foam mass was 3–7× too low (fixes 2 and 9). The deflection and stress were too high
+because the spars were never cut (fix 10): every station used the thin tip section of the
+spars, and the foam's own stiffness and the rear spar were left out (fixes 1, 3 and 4).
 
 ## 8. Implementation outline
 

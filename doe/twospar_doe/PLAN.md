@@ -1,6 +1,19 @@
 # Full-factorial study: two-spar wing console section rigidity and mass
 
-Status: **plan agreed, ready to implement**.
+Status: **done; superseded by [`METHODOLOGY.md`](METHODOLOGY.md)**.
+
+This document is the history of the first study: the full-factorial run over S × TR × AR × τ,
+the library fixes (Phase 0) and the findings (section 10). These findings showed that S and AR
+do not change the dimensionless results, and that every section is a function of
+τ_loc = t/c only. The DoE was restructured on that basis (METHODOLOGY.md):
+
+- `run_doe.py` now runs three stages: `sections`, `spanwise` and `check`;
+- `datasets.py` writes the SplineCloud datasets;
+- `coupling.py` couples the structural surrogates with the aerodynamic ones.
+
+The results of the first run, with its figures and tables, are kept in
+`results/archive/full_factorial_v1/`. The file layout and the code outline in section 8
+describe that first run.
 
 ## 1. Goal
 

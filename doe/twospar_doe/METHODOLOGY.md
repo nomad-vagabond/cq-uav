@@ -19,6 +19,101 @@ Formulas are written in LaTeX (`$…$` inline, `$$…$$` display), as rendered b
 VS Code and Jupyter. Every symbol is defined where it first appears and is listed in the
 nomenclature of section 2.1.
 
+## TL;DR
+
+### Approach
+
+The console is a cantilever made of a foam airfoil and two plywood spar webs, with
+spars of constant thickness $t_f$ (front) and $t_r = 0.5\,t_f$ (rear). It is modelled as
+an Euler–Bernoulli beam with a transformed (stiffness-weighted) section. Four exact
+reductions make the problem small enough for surrogates with at most 4 inputs:
+
+1. **Sections are similar figures** (3.1). Scaled by the local chord $c$, every section
+   depends on a single number: the local relative spar thickness $\tilde t_f = t_f/c$.
+2. **Materials separate from geometry** (3.2–3.3). The CAD gives material-independent
+   geometric moments $\tilde A$, $\tilde Q$, $\tilde I$ of each part. Any spar/foam pair
+   turns them into the normalised rigidities $\widetilde{EI}$ and the normalised mass per
+   unit span $\tilde m'$. These relate to the SI values by
+   $EI = E_\mathrm{foam}\, c^4\, \widetilde{EI}$ and $m' = \rho_\mathrm{foam}\, c^2\, \tilde m'$,
+   where $E_\mathrm{foam}$ and $\rho_\mathrm{foam}$ are the foam modulus and density.
+3. **The span enters only through the chord law** (3.4). With the relative span position
+   $\eta$ (0 at the root, 1 at the tip), the taper ratio $\mathrm{TR}$ and the relative chord
+   $\hat c(\eta) = c/c_r = 1 - (1-\mathrm{TR})\,\eta$, the root-relative spar thickness
+   $\hat t_f = t_f/c_r$ gives the local value $\tilde t_f = \hat t_f/\hat c(\eta)$. So
+   $EI(\eta)$ and $m'(\eta)$ of any tapered console follow from the one-input section
+   curves.
+4. **Wing area $S$ and aspect ratio $\mathrm{AR}$ drop out** of every dimensionless
+   structural property (3.6). They come back only through the planform scales: the root
+   chord $c_r$ and the semi-span $L$ (2.2). In the coupled problem they enter through two
+   flexibility numbers, $\Pi_q$ (aerodynamic load) and $\Pi_g$ (weight) (6.5).
+
+The DoE samples the CAD model only where these reductions need data (section 4). Its
+stages `spanwise` and `check` confirm the reductions against independent CAD consoles
+(4.5, section 10).
+
+### Structure of results
+
+| Stage (`run_doe.py`) | What it samples | Output folder |
+|---|---|---|
+| `sections` | 63 prismatic sections, $\tilde t_f = 0.05 \dots 12\,\%$ | `results/sections/` |
+| `spanwise` | 72 tapered consoles ($\mathrm{TR} \times \hat t_f$, 9 × 8), 21 stations each | `results/spanwise/` |
+| `check` | 16 consoles at other $S$ and $\mathrm{AR}$ | `results/check/` |
+
+`datasets.py` turns the raw stage results into four dimensionless SplineCloud datasets in
+`results/datasets/` (section 5). `analyze.py` runs the acceptance checks and writes the
+figures to `results/figures/` and `results/tables/`.
+
+### Models: inputs and responses
+
+| Model (dataset) | Inputs | Responses | Role |
+|---|---|---|---|
+| Geometric moments (`section_geometry.csv`) | $\tilde t_f$ | $\tilde A$, $\tilde Q_x$, $\tilde Q_y$, $\tilde I_x$, $\tilde I_y$, $\tilde I_{xy}$ of each part; extreme fibres $x_\mathrm{ch,min/max}$, $y_\mathrm{ch,min/max}$ | any material pair (3.3); stresses (6.7) |
+| **Section properties** (`section_properties.csv`) | $\tilde t_f$ | $\widetilde{EI}_x$, $\widetilde{EI}_y$, $\widetilde{EI}_{xy}$, $\widetilde{EI}_{x,\mathrm{eff}}$, $\tilde m'$, $\widetilde{EA}$, neutral axis $x_\mathrm{ch,na}$, $y_\mathrm{ch,na}$ | **main structural model** (plywood/XPS) |
+| Spanwise properties (`spanwise_properties.csv`) | $\eta$, $\mathrm{TR}$, $\hat t_f$ | the same properties in root-chord units ($\widehat{EI}_x$, $\hat m'$, …) and local-chord units | alternative to the section curves (5) |
+| Console properties (`console_properties.csv`) | $\mathrm{TR}$, $\hat t_f$ | console mass $\hat m$, spar mass share, CG ($z_\mathrm{cg}/L$, $x_\mathrm{cg}/c_r$), weight tip-deflection coefficient $K_g$ | weight and balance; weight part of $w_\mathrm{tip}$ |
+| Aerodynamics (external) | $\eta$, $\mathrm{TR}$, $\mathrm{AR}$, $\alpha$ | local lift and drag coefficients $c_l$, $c_d$ | loads (6.1–6.2) |
+| Aero tip-deflection coefficient (optional, `deflection_influence_dataset()`) | $\mathrm{TR}$, $\mathrm{AR}$, $\alpha$, $\hat t_f$ | $K_q$ | aerodynamic part of $w_\mathrm{tip}$ (6.6) |
+
+Here $\alpha$ is the angle of attack. The hats and tildes mark normalisation by the root
+chord and by the local chord, as defined in 2.1.
+
+### Model reuse: computing the actual bending deflection
+
+For a design $(S, \mathrm{AR}, \mathrm{TR}, t_f)$, materials $(E_\mathrm{foam}, \rho_\mathrm{foam})$
+and a flight condition (dynamic pressure $q_\infty$, angle of attack $\alpha$, load factor $n$),
+`coupling.bending_response()` chains the models (6.8):
+
+1. **Planform** (2.2): $c_r$, $L$ and $\hat c(\eta)$ from $S$, $\mathrm{AR}$, $\mathrm{TR}$;
+   then $\hat t_f = t_f/c_r$.
+2. **Structure:** evaluate the section-property curves at $\tilde t_f = \hat t_f/\hat c(\eta)$
+   on an $\eta$ grid and scale them to SI units:
+   $EI_x(\eta) = E_\mathrm{foam}\, c_r^4\, \hat c^4\, \widetilde{EI}_x$ (likewise $EI_y$, $EI_{xy}$) and
+   $m'(\eta) = \rho_\mathrm{foam}\, c_r^2\, \hat c^2\, \tilde m'$.
+3. **Aerodynamics:** $c_l$, $c_d$ at $(\eta, \mathrm{TR}, \mathrm{AR}, \alpha)$, resolved into
+   the normal- and chord-force coefficients $c_n$, $c_c$. The loads per unit span are lift
+   minus weight, $q_y = q_\infty c\, c_n - n\, g\, m'$ (with $g$ the gravitational
+   acceleration), and $q_x = q_\infty c\, c_c$ (6.2).
+4. **Beam:** integrate from the tip to get the shear forces $V_x$, $V_y$ and bending moments
+   $M_x$, $M_y$ (6.3). The curvatures follow from the unsymmetric-bending relation, and
+   integrating twice from the clamped root gives the flapwise deflection $w(\eta)$ and the
+   chordwise deflection $u(\eta)$ (6.4).
+5. **Stresses:** spar stresses at the extreme fibres from `section_geometry.csv` (6.7).
+
+**Shortcut without drag coupling** (6.6): the tip deflection follows from two
+coefficients and the two flexibility numbers, with no integration at all:
+
+$$
+\frac{w_\mathrm{tip}}{L} = \Pi_q\, K_q(\mathrm{TR}, \mathrm{AR}, \alpha, \hat t_f) - \Pi_g\, K_g(\mathrm{TR}, \hat t_f),
+\qquad
+\Pi_q = \frac{q_\infty}{E_\mathrm{foam}} \left(\frac{L}{c_r}\right)^3,
+\quad
+\Pi_g = \frac{n\, g\, \rho_\mathrm{foam}\, L}{E_\mathrm{foam}} \left(\frac{L}{c_r}\right)^2
+$$
+
+Drag coupling adds a correction of order $\widetilde{EI}_{xy}^2/(\widetilde{EI}_x \widetilde{EI}_y) \le 2.5 \cdot 10^{-3}$ for the current section. One set of
+section curves therefore serves every planform, material pair and flight condition. Only
+the aerodynamic surrogates and $K_q$ depend on the airfoil's aerodynamics.
+
 ## 1. Model and assumptions
 
 **Console geometry** (as built by `cquav.wing.twospar_console.TwoSparWingConsole`):

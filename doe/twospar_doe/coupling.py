@@ -15,6 +15,10 @@ surrogates (METHODOLOGY.md, sections 3 and 6).
     compose_section (transformed section from the part geometry), twospar_section_v2,
     bending_response_v2 (loads, moments, deflections and spar stresses in SI units)
 
+    v3 (METHODOLOGY_v3.md): PART_SET (the part model set), compose_section_v3 (transformed
+    section with stiffness shares), shear_split, integrate_console, bending_response_v3
+    (materials at reuse; normal and shear stresses in every part)
+
 Aerodynamic callables have the signature cl(eta, TR, AR, alpha_deg) -> local section lift
 coefficient (based on the local chord); eta may be an array. SplineCloud models
 (splinecloud.load_model) can be wrapped in such a function.
@@ -488,5 +492,134 @@ def bending_response_v2(c_r_mm, L_mm, TR, section, cl, cd=None, alpha_deg=0.0, v
         i_fibre, i_eta = np.unravel_index(np.argmax(np.abs(sig)), sig.shape)
         out.update(max_spar_stress=sig[i_fibre, i_eta], max_stress_eta=eta[i_eta],
                    max_stress_part=p["fibres"][i_fibre][0])
+
+    return out
+
+
+## ---------------------------------------------------------------------------------------------
+## v3: geometric part models, materials at reuse, normal and shear stresses
+## (METHODOLOGY_v3.md, sections 2.3 - 2.8)
+## ---------------------------------------------------------------------------------------------
+
+## the part model set (internal names, per part; METHODOLOGY_v3.md 2.3)
+PART_SET = ("A_mm2", "x_c_mm", "y_c_mm", "Ix_mm4", "Iy_mm4", "Ixy_mm4",
+            "x_min_mm", "x_max_mm", "y_min_mm", "y_max_mm",
+            "Q_upper_mm3", "b_mm", "Q_aft_mm3", "h_mm")
+MPA = 1e6
+
+
+def part_column(part, name):
+    """Internal station column of a part model: part_column("front", "A_mm2") -> "A_front_mm2" """
+    q, unit = name.rsplit("_", 1)
+    return f"{q}_{part}_{unit}"
+
+
+def compose_section_v3(parts, materials):
+    """
+    Transformed section and stiffness shares (METHODOLOGY_v3.md 2.4).
+
+    parts: k -> {part-set name: value or array} (at least A, x_c, y_c, Ix, Iy, Ixy)
+    materials: k -> (E [Pa], rho [kg/m^3])
+    Returns compose_section's quantities plus I_na_x, I_na_y (k -> [mm^4]) and the shares
+    s_x, s_y (k -> [-]).
+    """
+    out = compose_section(parts, materials)
+    out["I_na_x"], out["I_na_y"], out["s_x"], out["s_y"] = {}, {}, {}, {}
+    for k, p in parts.items():
+        A = np.asarray(p["A_mm2"], dtype=float)
+        Ix = np.asarray(p["Ix_mm4"], dtype=float) + A * (np.asarray(p["y_c_mm"]) - out["y_na_mm"])**2
+        Iy = np.asarray(p["Iy_mm4"], dtype=float) + A * (np.asarray(p["x_c_mm"]) - out["x_na_mm"])**2
+        out["I_na_x"][k], out["I_na_y"][k] = Ix, Iy
+        out["s_x"][k] = materials[k][0] * Ix * MM4 / out["EIx_Nm2"]
+        out["s_y"][k] = materials[k][0] * Iy * MM4 / out["EIy_Nm2"]
+    return out
+
+
+def shear_split(z, share, V, M):
+    """
+    Shear force carried by one part (METHODOLOGY_v3.md 2.7): V_k = s V - M ds/dz,
+    with z [m], the part's stiffness share s, and the section's V [N] and M [N m] on z.
+    """
+    return share * V - M * np.gradient(share, z)
+
+
+def integrate_console(eta, L_mm, comp, parts, materials, x_le_mm):
+    """Console mass [kg], z_cg / L and x_cg [mm] from the composed section along eta (METHODOLOGY_v3.md 2.4)"""
+    m_lin = comp["m_lin_kg_m"]
+    mass_per_L = np.trapezoid(m_lin, eta)
+    x_m = sum(materials[k][1] * np.asarray(p["A_mm2"]) * np.asarray(p["x_c_mm"]) for k, p in parts.items()) \
+        * MM2 / m_lin
+    return {"mass": mass_per_L * L_mm * 1e-3, "m_per_L_kg_m": mass_per_L,
+            "z_cg_over_L": np.trapezoid(eta * m_lin, eta) / mass_per_L,
+            "x_cg_mm": np.trapezoid((x_le_mm + x_m) * m_lin, eta) / mass_per_L}
+
+
+def bending_response_v3(c_r_mm, L_mm, TR, geometry, materials, cl, cd=None, alpha_deg=0.0, velocity=None,
+                        q_inf=None, load_factor=1.0, include_weight=True, point_loads=(), n_eta=201, eta=None,
+                        chord=None, x_le=None, chord_align_factor=0.25, g=STANDARD_GRAVITY, rho_air=AIR_DENSITY):
+    """
+    Coupled bending of a console from the geometric part models (METHODOLOGY_v3.md 2.4 - 2.8).
+
+    geometry: callable(part, name, eta) -> array, for every part in `materials` and every name
+              of PART_SET (mm units); materials: part -> (E [Pa], rho [kg/m^3]);
+    chord, x_le: callables eta -> [mm] (default: the straight-taper formulas);
+    cl, cd: callables (eta, TR, AR, alpha_deg); point_loads: (eta_p, F [N]) along +y.
+
+    Returns arrays along eta (loads, V, M, curvatures, w, u, the composed section, and per part
+    sigma_max, V_y, V_x, tau_y, tau_x), the console totals and the peak stresses per part.
+    """
+    if q_inf is None:
+        q_inf = 0.5 * rho_air * velocity**2
+    eta = np.linspace(0.0, 1.0, n_eta) if eta is None else np.asarray(eta, dtype=float)
+    L, c_r = L_mm * 1e-3, c_r_mm * 1e-3
+    AR = 4 * L / (c_r * (1 + TR))
+    z = L * eta
+    c_mm = chord(eta) if chord is not None else c_r_mm * (1 - (1 - TR) * eta)
+    x_le_mm = x_le(eta) if x_le is not None else chord_align_factor * c_r_mm * (1 - TR) * eta
+    parts = {k: {name: np.asarray(geometry(k, name, eta), dtype=float) for name in PART_SET} for k in materials}
+    comp = compose_section_v3(parts, materials)
+
+    alpha = np.radians(alpha_deg)
+    c_l = _eval_aero(cl, eta, TR, AR, alpha_deg)
+    c_d = _eval_aero(cd, eta, TR, AR, alpha_deg) if cd is not None else np.zeros_like(eta)
+    c_n = c_l * np.cos(alpha) + c_d * np.sin(alpha)
+    c_c = c_d * np.cos(alpha) - c_l * np.sin(alpha)
+    c = c_mm * 1e-3
+    q_y = q_inf * c * c_n - (load_factor * g * comp["m_lin_kg_m"] if include_weight else 0.0)
+    q_x = q_inf * c * c_c
+
+    res = solve_cantilever(z, q_y, q_x, comp["EIx_Nm2"], comp["EIy_Nm2"], comp["EIxy_Nm2"],
+                           point_loads=[(L * e, F) for e, F in point_loads])
+
+    out = {"eta": eta, "z": z, "AR": AR, "chord_mm": c_mm, "x_le_mm": x_le_mm,
+           "c_l": c_l, "c_d": c_d, "q_y": q_y, "q_x": q_x, **res,
+           **{k: v for k, v in comp.items() if not isinstance(v, dict)},
+           "w_tip": res["w"][-1], "w_tip_rel": res["w"][-1] / L, "u_tip": res["u"][-1],
+           "lift": np.trapezoid(q_inf * c * c_l, z),
+           **integrate_console(eta, L_mm, comp, parts, materials, x_le_mm),
+           "parts": {}}
+
+    for k, p in parts.items():
+        E = materials[k][0]
+        ## normal stress at the bounding-box corners (2.6); mm -> m in the lever arms
+        corners = [(x, y) for x in (p["x_min_mm"], p["x_max_mm"]) for y in (p["y_min_mm"], p["y_max_mm"])]
+        sig = np.array([-E * (res["kappa_w"] * (y - comp["y_na_mm"]) + res["kappa_u"] * (x - comp["x_na_mm"])) * 1e-3
+                        for x, y in corners])
+        sigma = sig[np.argmax(np.abs(sig), axis=0), np.arange(len(eta))]
+        ## shear split and Jourawski's formula at the centroidal axes (2.7); N mm^3 / (mm^4 mm) = MPa
+        V_y = shear_split(z, comp["s_x"][k], res["V_y"], res["M_x"])
+        V_x = shear_split(z, comp["s_y"][k], res["V_x"], res["M_y"])
+        with np.errstate(divide="ignore", invalid="ignore"):
+            tau_y = np.where(p["b_mm"] > 0, V_y * p["Q_upper_mm3"] / (p["Ix_mm4"] * p["b_mm"]), np.nan) * MPA
+            tau_x = np.where(p["h_mm"] > 0, V_x * p["Q_aft_mm3"] / (p["Iy_mm4"] * p["h_mm"]), np.nan) * MPA
+        i_s = int(np.argmax(np.abs(sigma)))
+        i_t = int(np.nanargmax(np.abs(tau_y))) if np.isfinite(tau_y).any() else 0
+        out["parts"][k] = {
+            "s_x": comp["s_x"][k], "s_y": comp["s_y"][k], "sigma": sigma, "V_y": V_y, "V_x": V_x,
+            "tau_y": tau_y, "tau_x": tau_x,
+            "max_sigma": sigma[i_s], "max_sigma_eta": eta[i_s],
+            "max_tau_y": tau_y[i_t], "max_tau_y_eta": eta[i_t],
+            "max_tau_x": np.nanmax(np.abs(tau_x)) if np.isfinite(tau_x).any() else np.nan,
+        }
 
     return out

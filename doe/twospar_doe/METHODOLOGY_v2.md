@@ -64,10 +64,11 @@ parameter$)$ and a flight condition, at every $\eta$ of a grid:
 Then integrate the cantilever along $z = L\eta$: shear force, bending moment, curvature,
 deflection, stress.
 
-**Two-spar DoE** (3.4). 9 root chords from 150 to 500 mm (geometric) × 11 taper ratios ×
-8 spar thicknesses = 792 CAD consoles at one length, each cut at 23 stations. Add 16 size
-checks at other lengths and 20 random validation consoles. That is about 110 CPU-minutes,
-or 11 minutes on 12 workers.
+**Two-spar DoE** (3.4). The default `compact` grid has 8 levels per input: 8 root chords
+from 150 to 500 mm (geometric) × 8 taper ratios × 8 spar thicknesses = 512 CAD consoles at
+one length, each cut at 8 uniformly spaced stations. Add 16 size checks at other lengths and
+20 random validation consoles. The `refined` grid (9 × 11 × 8 consoles, 23 stations refined
+near the tip) is kept as a preset and was validated on 2026-12-17 (section 7).
 
 ## 1. Differences from v1
 
@@ -212,8 +213,12 @@ Primes denote derivatives with respect to $z$: $w' = dw/dz$ (slope), $w'' = d^2w
 
 ### 2.3 Model layers
 
-Each dataset is one CSV per family, with one column per input and per response. Units are
-in the column names (`A_foam_mm2`, `EIx_Nm2`). Each model card in the README lists:
+Each dataset is one CSV per family, with one column per input and per response. Column
+names are plain words separated by spaces, with the unit in square brackets and `[-]` for
+dimensionless quantities: `A foam [mm^2]`, `EIx [N m^2]`, `tf/cr [-]`. The inputs are
+`eta [-]`, `cr [mm]`, `TR [-]` and the family parameter. The raw results and the code use the
+internal names (`A_foam_mm2`), mapped by `datasets_v2.COLUMN_NAMES`. Each model card in the
+README lists:
 
 - the family constants (airfoil, positions, ratios, materials);
 - the input ranges;
@@ -223,8 +228,8 @@ in the column names (`A_foam_mm2`, `EIx_Nm2`). Each model card in the README lis
 
 | Model | Inputs | Response |
 |---|---|---|
-| `chord_mm` | $\eta$, $c_r$, $\mathrm{TR}$ | $c$ |
-| `x_le_mm` | $\eta$, $c_r$, $\mathrm{TR}$ | $x_\mathrm{LE}$ |
+| `chord [mm]` | $\eta$, $c_r$, $\mathrm{TR}$ | $c$ |
+| `x LE [mm]` | $\eta$, $c_r$, $\mathrm{TR}$ | $x_\mathrm{LE}$ |
 
 Both are exact formulas (2.1). They are tabulated so that every model is available from
 SplineCloud. A spline reproduces them exactly, because they are linear in each input.
@@ -234,11 +239,11 @@ parameter. Eight models per part $k$:
 
 | Model | Response |
 |---|---|
-| `A_<k>_mm2` | $A_k$ |
-| `x_c_<k>_mm`, `y_c_<k>_mm` | $x_{c,k}$, $y_{c,k}$ |
-| `Ix_<k>_mm4`, `Iy_<k>_mm4` | $I_{x,k}$, $I_{y,k}$ |
-| `Ixy_<k>_mm4` | $I_{xy,k}$ |
-| `y_max_<k>_mm`, `y_min_<k>_mm` | $y_{\mathrm{max},k}$, $y_{\mathrm{min},k}$ |
+| `A <k> [mm^2]` | $A_k$ |
+| `xc <k> [mm]`, `yc <k> [mm]` | $x_{c,k}$, $y_{c,k}$ |
+| `Ix <k> [mm^4]`, `Iy <k> [mm^4]` | $I_{x,k}$, $I_{y,k}$ |
+| `Ixy <k> [mm^4]` | $I_{xy,k}$ |
+| `y max <k> [mm]`, `y min <k> [mm]` | $y_{\mathrm{max},k}$, $y_{\mathrm{min},k}$ |
 
 These models are pure geometry and hold for any materials, including a different
 material in each part. The first moments follow from them: $Q_{x,k} = A_k y_{c,k}$ and
@@ -249,21 +254,21 @@ materials. Inputs as above:
 
 | Model | Response |
 |---|---|
-| `EA_N` | $EA$ |
-| `EIx_Nm2`, `EIy_Nm2` | $EI_x$, $EI_y$ |
-| `EIxy_Nm2` | $EI_{xy}$ |
-| `m_lin_kg_m` | $m'$ |
-| `x_na_mm`, `y_na_mm` | $x_\mathrm{na}$, $y_\mathrm{na}$ |
+| `EA [N]` | $EA$ |
+| `EIx [N m^2]`, `EIy [N m^2]` | $EI_x$, $EI_y$ |
+| `EIxy [N m^2]` | $EI_{xy}$ |
+| `m lin [kg/m]` | $m'$ |
+| `x na [mm]`, `y na [mm]` | $x_\mathrm{na}$, $y_\mathrm{na}$ |
 
 **Console** (`console_properties.csv`). Inputs: $c_r$, $\mathrm{TR}$, family parameter.
 These come from weighing each CAD console:
 
 | Model | Response | Exponent of $L$ |
 |---|---|---|
-| `m_per_L_kg_m` | $m/L$ | $m \propto L$ |
-| `struct_mass_share` | $m_\mathrm{struct}/m$ | 0 |
-| `z_cg_over_L` | $z_\mathrm{cg}/L$ | $z_\mathrm{cg} \propto L$ |
-| `x_cg_mm` | $x_\mathrm{cg}$ | 0 |
+| `m/L [kg/m]` | $m/L$ | $m \propto L$ |
+| `spar mass share [-]` | $m_\mathrm{struct}/m$ | 0 |
+| `z cg/L [-]` | $z_\mathrm{cg}/L$ | $z_\mathrm{cg} \propto L$ |
+| `x cg [mm]` | $x_\mathrm{cg}$ | 0 |
 
 These exponents are exact for the reason given in 2.1: $L$ enters a span integral only
 through $dz = L\, d\eta$. A quantity that mixes a span length with a section length has no
@@ -373,7 +378,7 @@ inputs: family, c_r, L, TR, family parameter, materials, q∞, α, n
 AR = 4 L / (c_r (1 + TR))                       # for the aero surrogates only
 η grid: 201 uniform points; z = L η
 for each η:
-    c = chord_mm(η, c_r, TR)
+    c = chord(η, c_r, TR)
     EI_x, EI_y, EI_xy, m' = section_rigidity models(η, c_r, TR, family parameter)
                             # or 2.4 from the part geometry models
     c_l, c_d = aero surrogates(η, TR, AR, α)  ->  c_n, c_c
@@ -393,10 +398,12 @@ points instead of 801 changes the tip deflection by $2 \cdot 10^{-4}$ (v1, secti
 
 1. **Main grid:** a full factorial in $c_r$ × $\mathrm{TR}$ × family parameter, with every
    console built at one reference length $L_\mathrm{ref}$ and cut at the $\eta$ stations.
-   - Use **9 geometric levels of $c_r$** for 150–500 mm. A cubic spline through a pure $c_r^4$
-     law is off by at most 0.15 % with 7 levels and 0.045 % with 9 (3.5). With 7 levels, the
-     DoE run measured fit errors up to 0.14 % on every second-moment model, so 9 are needed for
-     the $10^{-3}$ criterion.
+   - Use **at least 8 geometric levels of $c_r$** for 150–500 mm. A cubic spline through a
+     pure $c_r^4$ law is off by at most 0.15 % with 7 levels, 0.081 % with 8 and 0.045 % with
+     9 (3.5). With 7 levels, the DoE run measured fit errors up to 0.14 % on every
+     second-moment model, above the $10^{-3}$ criterion.
+   - The $\eta$ stations are uniform by default. An adaptive layout, refined near the tip,
+     remains available (3.4).
    - Refine $\mathrm{TR}$ and $\eta$ where the properties change fastest: at low
      $\mathrm{TR}$, near the tip.
 2. **Size check:** the corners of the grid in $c_r$, $\mathrm{TR}$ and the family parameter,
@@ -435,7 +442,7 @@ parameter values. Compare them at equal console mass or at equal root rigidity $
 instead:
 
 1. For a planform $(c_r, L, \mathrm{TR})$, find each family's parameter that gives the
-   target mass, from `m_per_L_kg_m`, or the target root $EI_x$.
+   target mass, from `m/L [kg/m]`, or the target root $EI_x$.
 2. Plot $EI_x(\eta)$ and $m'(\eta)$ of the families together.
 3. Compose the tip deflection and peak stress for the same flight condition (2.5).
 4. Repeat over the planform box to map where each family is lighter for equal deflection.
@@ -461,7 +468,7 @@ the chord alignment factor $a = 0.25$; the spar positions; $t_r/t_f = 0.5$; the 
 |---|---|---|---|
 | $t_f$ | front-spar thickness, constant along the span | – | – |
 | $t_r$ | rear-spar thickness, $0.5\, t_f$ | – | – |
-| $t_f/c_r$ | relative spar thickness (family parameter) | `tf_rel_root` | 0.25–2 % |
+| $t_f/c_r$ | relative spar thickness (family parameter) | `tf/cr [-]` | 0.25–2 % |
 
 $t_f/c_r$ is used rather than $t_f$ in mm, so that the grid stays buildable. At
 $c_r = 150$ mm it means $t_f = 0.375$–3 mm, and at 500 mm it means 1.25–10 mm. Note that
@@ -485,7 +492,7 @@ every section response is an exact power of $c_r$:
 | $c$, $x_\mathrm{LE}$, $x_{c,k}$, $y_{c,k}$, $y_{\mathrm{max},k}$, $y_{\mathrm{min},k}$, $x_\mathrm{na}$, $y_\mathrm{na}$, $x_\mathrm{cg}$ | 1 |
 | $A_k$, $EA$, $m'$, $m/L$ | 2 |
 | $I_{x,k}$, $I_{y,k}$, $I_{xy,k}$, $EI_x$, $EI_y$, $EI_{xy}$ | 4 |
-| `struct_mass_share`, $z_\mathrm{cg}/L$ | 0 |
+| spar mass share, $z_\mathrm{cg}/L$ | 0 |
 
 The DoE builds every $c_r$ level in CAD, so this law is a check (2.7, last row), not an
 input to the models. It holds to $1.7 \cdot 10^{-4}$ (section 7). CAD tolerances are absolute, so the check is most sensitive at
@@ -494,24 +501,32 @@ $c_r = 150$ mm, $\mathrm{TR} = 0.2$ and $t_f/c_r = 0.25\,\%$: a 30 mm tip chord 
 
 ### 3.4 DoE grid
 
-| Input | Levels | Count |
-|---|---|---|
-| $\eta$ | 0, 0.05, …, 0.90, 0.925, 0.95, 0.975, 1 | 23 |
-| $c_r$ [mm] | 150, 174, 203, 236, 274, 318, 370, 430, 500 (ratio 1.16) | 9 |
-| $\mathrm{TR}$ | 0.2, 0.25, 0.3, 0.35, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0 | 11 |
-| $t_f/c_r$ | 0.25, 0.50, …, 2.00 % | 8 |
+`run_doe_v2.py --grid` selects a preset. `--eta-spacing` (`uniform` or `adaptive`) and
+`--n-eta` override its stations.
 
-- **Main grid:** 792 consoles at $L_\mathrm{ref} = 1000$ mm, with 18 216 sections.
+| Input | `compact` (default) | Count | `refined` (2026-12-17 run) | Count |
+|---|---|---|---|---|
+| $\eta$ | uniform: 0, 1/7, …, 1 | 8 | adaptive: 0, 0.05, …, 0.90, 0.925, 0.95, 0.975, 1 | 23 |
+| $c_r$ [mm] | 150, 178, 212, 251, 298, 354, 421, 500 (ratio 1.19) | 8 | 150, 174, 203, 236, 274, 318, 370, 430, 500 (ratio 1.16) | 9 |
+| $\mathrm{TR}$ | 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.85, 1.0 | 8 | 0.2, 0.25, 0.3, 0.35, 0.4, 0.5, …, 1.0 | 11 |
+| $t_f/c_r$ | 0.25, 0.50, …, 2.00 % | 8 | the same | 8 |
+| Consoles / sections | | 512 / 4 096 | | 792 / 18 216 |
+
+Both presets build at $L_\mathrm{ref} = 1000$ mm and add:
+
 - **Size check:** 16 consoles, from the corners $c_r \in \lbrace 150, 500\rbrace$ mm ×
   $\mathrm{TR} \in \lbrace 0.2, 1.0\rbrace$ × $t_f/c_r \in \lbrace 0.25\,\%, 2\,\%\rbrace$, at
   $L = 500$ and 2000 mm.
-- **Validation:** 20 consoles from a Latin hypercube over the box.
+- **Validation:** 20 consoles from a Latin hypercube over the box, cut at the same stations.
 
-At about 8 s per console with 23 stations (measured), the total of 828 consoles takes about
-110 CPU-minutes, or 10 minutes on 12 workers.
+The `compact` grid follows the SplineCloud fits of the `refined` data: every relation was
+smooth, and nearly linear in some directions. It keeps the low-$\mathrm{TR}$ refinement
+(steps of 0.1, against 0.15 at high $\mathrm{TR}$). Its uniform $\eta$ step of $1/7$ is
+coarser at the tip than the adaptive layout, where the feasibility test on the v1 data
+showed the largest fit errors (3.5). The acceptance checks of 2.7 will show whether this
+matters. If it does, switch to `--eta-spacing adaptive`.
 
-The extra $\mathrm{TR}$ levels (0.25, 0.35) and $\eta$ stations (0.925, 0.975) refine the
-region where a feasibility test on the v1 data showed the largest fit errors (3.5).
+The `refined` run took 11 minutes on 12 workers, at about 8 s per console with 23 stations.
 
 ### 3.5 Feasibility evidence
 
@@ -616,7 +631,9 @@ main grid, solved directly. The checks then measure whether the grid resolves ea
 Repeat the validation check with the SplineCloud fits once they exist: the validation
 tables in `datasets/validation/` serve exactly this purpose.
 
-## 7. Validation results (2026-12-17)
+## 7. Validation results: `refined` grid (2026-12-17)
+
+These results are for the `refined` grid. The `compact` grid has not been run yet.
 
 **DoE run.** 828 consoles, none failed:
 

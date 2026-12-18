@@ -14,6 +14,8 @@ results/v2/<stage>/ (consoles.csv, stations.csv, config.json):
 Usage (from the repository root):
 
     .venv14/bin/python doe/twospar_doe/run_doe_v2.py --stage all --workers 12
+    .venv14/bin/python doe/twospar_doe/run_doe_v2.py --stage all --workers 12 --grid refined
+    .venv14/bin/python doe/twospar_doe/run_doe_v2.py --stage all --workers 12 --eta-spacing adaptive
     .venv14/bin/python doe/twospar_doe/run_doe_v2.py --stage all --smoke    # -> results/v2_smoke/
 """
 
@@ -49,19 +51,49 @@ STAGES = ("main", "size", "validation")
 INPUTS = ("eta", "c_r_mm", "TR", "tf_rel_root")
 
 
-def default_etas():
-    """0, 0.05, ..., 0.90, then 0.925, 0.95, 0.975, 1 (23 stations, refined near the tip)"""
-    return [round(0.05 * i, 4) for i in range(19)] + [0.925, 0.95, 0.975, 1.0]
+## eta stations: "uniform" (n_eta stations, constant step) or "adaptive" (the 23 stations of the
+## 2026-12-17 run: step 0.05 up to 0.9, then 0.025 to the tip, where the properties change fastest)
+ETA_SPACINGS = ("uniform", "adaptive")
+
+
+def eta_levels(spacing="uniform", n_eta=8):
+    if spacing == "uniform":
+        return [round(float(e), 6) for e in np.linspace(0.0, 1.0, n_eta)]
+    if spacing == "adaptive":
+        return [round(0.05 * i, 4) for i in range(19)] + [0.925, 0.95, 0.975, 1.0]
+    raise ValueError(f"Unknown eta spacing {spacing!r}: use one of {ETA_SPACINGS}")
+
+
+## main-grid presets (METHODOLOGY_v2.md 3.4); --grid selects one
+GRIDS = {
+    ## 8 levels per input: c_r geometric, TR refined at low taper, eta uniform
+    "compact": {
+        "root_chords_mm": [150.0, 178.0, 212.0, 251.0, 298.0, 354.0, 421.0, 500.0],
+        "taper_ratios": [0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.85, 1.0],
+        "rel_spar_thicknesses": [0.0025, 0.005, 0.0075, 0.01, 0.0125, 0.015, 0.0175, 0.02],
+        "eta_spacing": "uniform", "n_eta": 8,
+    },
+    ## the 2026-12-17 run: 9 c_r x 11 TR x 8 tf_rel_root x 23 adaptive stations
+    "refined": {
+        "root_chords_mm": [150.0, 174.0, 203.0, 236.0, 274.0, 318.0, 370.0, 430.0, 500.0],
+        "taper_ratios": [0.2, 0.25, 0.3, 0.35, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0],
+        "rel_spar_thicknesses": [0.0025, 0.005, 0.0075, 0.01, 0.0125, 0.015, 0.0175, 0.02],
+        "eta_spacing": "adaptive", "n_eta": 23,
+    },
+}
 
 
 @dataclass
 class StudyConfigV2:
     ## main grid (METHODOLOGY_v2.md 3.4)
-    root_chords_mm: list = field(default_factory=lambda: [150.0, 174.0, 203.0, 236.0, 274.0, 318.0, 370.0, 430.0, 500.0])  ## 9 geometric levels
-    taper_ratios: list = field(default_factory=lambda: [0.2, 0.25, 0.3, 0.35, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0])
-    rel_spar_thicknesses: list = field(default_factory=lambda: [
-        0.0025, 0.005, 0.0075, 0.01, 0.0125, 0.015, 0.0175, 0.02])            ## tf_rel_root = t_front / c_r
-    etas: list = field(default_factory=default_etas)
+    grid: str = "compact"
+    root_chords_mm: list = field(default_factory=lambda: list(GRIDS["compact"]["root_chords_mm"]))
+    taper_ratios: list = field(default_factory=lambda: list(GRIDS["compact"]["taper_ratios"]))
+    rel_spar_thicknesses: list = field(default_factory=lambda: list(GRIDS["compact"]["rel_spar_thicknesses"]))
+                                                                               ## tf_rel_root = t_front / c_r
+    eta_spacing: str = GRIDS["compact"]["eta_spacing"]
+    n_eta: int = GRIDS["compact"]["n_eta"]
+    etas: list = field(default_factory=lambda: eta_levels(GRIDS["compact"]["eta_spacing"], GRIDS["compact"]["n_eta"]))
     reference_length_mm: float = 1000.0
 
     ## size check: corners at other lengths
@@ -85,10 +117,20 @@ class StudyConfigV2:
     foam_material: str = "XPS_FOAM"
     end_rel_tol: float = 1e-6
 
+    @classmethod
+    def from_grid(cls, grid="compact", eta_spacing=None, n_eta=None):
+        """Config for a grid preset; eta_spacing and n_eta override the preset's stations"""
+        g = dict(GRIDS[grid])
+        spacing = eta_spacing or g.pop("eta_spacing")
+        n = n_eta or g.pop("n_eta")
+        g.pop("eta_spacing", None), g.pop("n_eta", None)
+        etas = eta_levels(spacing, n)
+        return cls(grid=grid, eta_spacing=spacing, n_eta=len(etas), etas=etas, **g)
+
     def smoke(self):
         return StudyConfigV2(
             root_chords_mm=[150.0, 500.0], taper_ratios=[0.2, 1.0], rel_spar_thicknesses=[0.0025, 0.02],
-            etas=[0.0, 0.5, 0.975, 1.0], size_root_chords_mm=[150.0], size_taper_ratios=[0.2],
+            grid="smoke", eta_spacing="custom", n_eta=4, etas=[0.0, 0.5, 0.975, 1.0], size_root_chords_mm=[150.0], size_taper_ratios=[0.2],
             size_rel_spar_thicknesses=[0.02], size_lengths_mm=[2000.0], n_validation=2)
 
     def validation_points(self):
@@ -171,18 +213,22 @@ def mass_properties(console):
     return total_m, by_group["spars"], by_group["foam"], cg
 
 
-def evaluate_console(config, airfoil, c_r_mm, L_mm, TR, tf_rel_root):
+def station_v2(config, console, eta):
+    """One station row: section cut at eta, part geometry and CAD composite"""
+    chord = console.root_chord * (1 - (1 - console.tr) * eta)
+    x_le = console.tip_chord_setback * eta
+    sec = console.eval_section_rigidity(eta * console.length, rel_tol=config.end_rel_tol)
+    return {"eta": eta, "z_mm": sec.z, "chord_mm": chord, "x_le_mm": x_le, **section_record_v2(sec, x_le)}
+
+
+def evaluate_console(config, airfoil, c_r_mm, L_mm, TR, tf_rel_root, station=None):
+    """(console row, station rows); `station(config, console, eta)` evaluates one station (default: station_v2)"""
+    station = station or station_v2
     t_front = tf_rel_root * c_r_mm
     console = build_console(config, airfoil, 2 * L_mm, c_r_mm, TR, t_front,
                             config.tr_over_tf, config.x_ch_front, config.x_ch_rear)
 
-    stations = []
-    for eta in config.etas:
-        chord = c_r_mm * (1 - (1 - TR) * eta)
-        x_le = console.tip_chord_setback * eta
-        sec = console.eval_section_rigidity(eta * console.length, rel_tol=config.end_rel_tol)
-        stations.append({"eta": eta, "z_mm": sec.z, "chord_mm": chord, "x_le_mm": x_le,
-                         **section_record_v2(sec, x_le)})
+    stations = [station(config, console, eta) for eta in config.etas]
 
     mass, spars_mass, foam_mass, cg = mass_properties(console)
     st = pd.DataFrame(stations)
@@ -209,11 +255,11 @@ def _init_worker(airfoil):
     warnings.filterwarnings("ignore", category=UserWarning)
 
 
-def run_task(config, params):
+def run_task(config, params, station=None):
     t0 = time.time()
     row, stations = dict(params), []
     try:
-        console_row, stations = evaluate_console(config, _AIRFOIL, **params)
+        console_row, stations = evaluate_console(config, _AIRFOIL, **params, station=station)
         row.update(console_row)
         stations = [{**params, **s} for s in stations]
         row.update(status="ok", error="")
@@ -232,7 +278,7 @@ def config_dict(config, stage):
     return d
 
 
-def run_stage(config, stage, out_dir, airfoil, workers=1):
+def run_stage(config, stage, out_dir, airfoil, workers=1, station=None):
     stage_dir = os.path.join(out_dir, stage)
     os.makedirs(stage_dir, exist_ok=True)
     tasks = config.tasks(stage)
@@ -250,13 +296,13 @@ def run_stage(config, stage, out_dir, airfoil, workers=1):
 
     if workers > 1:
         with ProcessPoolExecutor(max_workers=workers, initializer=_init_worker, initargs=(airfoil,)) as pool:
-            futures = [pool.submit(run_task, config, params) for params in tasks]
+            futures = [pool.submit(run_task, config, params, station) for params in tasks]
             for i, future in enumerate(futures, start=1):
                 record(i, *future.result())
     else:
         _init_worker(airfoil)
         for i, params in enumerate(tasks, start=1):
-            record(i, *run_task(config, params))
+            record(i, *run_task(config, params, station))
 
     with open(os.path.join(stage_dir, "config.json"), "w") as f:
         json.dump(config_dict(config, stage), f, indent=2)
@@ -275,11 +321,18 @@ def main():
     parser.add_argument("--smoke", action="store_true", help="a few extreme consoles -> results/v2_smoke/")
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--out", default=None, help="results folder (default: results/v2/)")
+    parser.add_argument("--grid", choices=list(GRIDS), default="compact", help="main-grid preset (default: compact)")
+    parser.add_argument("--eta-spacing", choices=ETA_SPACINGS, default=None,
+                        help="eta stations: uniform (constant step) or adaptive (refined near the tip); "
+                             "default: the preset's")
+    parser.add_argument("--n-eta", type=int, default=None, help="number of uniform eta stations (default: the preset's)")
     args = parser.parse_args()
 
-    config = StudyConfigV2()
+    config = StudyConfigV2.from_grid(args.grid, args.eta_spacing, args.n_eta)
     if args.smoke:
         config = config.smoke()
+    print(f"Grid {config.grid}: {len(config.root_chords_mm)} c_r x {len(config.taper_ratios)} TR x "
+          f"{len(config.rel_spar_thicknesses)} tf_rel_root x {len(config.etas)} eta ({config.eta_spacing})", flush=True)
     out_dir = os.path.normpath(args.out or os.path.join(HERE, "results", "v2_smoke" if args.smoke else "v2"))
 
     airfoil = load_airfoil(config)

@@ -610,7 +610,9 @@ $1.7 \cdot 10^{-4}$, the CAD tolerance at the smallest consoles.
 | $t_f/c_r$ | 0.25, 0.50, …, 2.00 % | 8 | the same | 8 |
 | Consoles / sections | | 512 / 4 096 | | 792 / 18 216 |
 
-Both presets build at $L_\mathrm{ref} = 1000$ mm. Both add 16 size-check consoles (the
+The taper ratio spans $0.2 \le \mathrm{TR} \le 1$ in every stage: the grid levels, the size check
+and the validation consoles, which are drawn inside the grid's range. Both presets build at
+$L_\mathrm{ref} = 1000$ mm. Both add 16 size-check consoles (the
 corners at $L = 500$ and 2000 mm) and 20 Latin-hypercube validation consoles.
 
 ## 4. Family sheet: tubed console (outline)
@@ -665,10 +667,12 @@ To be completed when the tubed console is modelled. These points follow from the
 | Composition: transformed section, beam, normal stresses | `coupling.py` (`compose_section`, `solve_cantilever`) | done (v2) |
 | Composition: stiffness shares, shear split with the taper correction, shear stresses, integrated console totals | `coupling.py` (`compose_section_v3`, `shear_split`, `integrate_console`, `bending_response_v3`) | written; tested against closed forms (uniform cantilever: $w_\mathrm{tip}$, $\sigma$, $\tau = 1.5\,V/A$, mass) |
 | Acceptance checks of 2.10, figures | `analyze_v3.py` | written; tested on v2 data with synthetic shear columns |
+| Smoke-test viewer: consoles in the 3D viewer with the station cuts, section drawings of every part's shear-model geometry, the 14 models per component along the span | `smoke_v3.ipynb`, `smoke_view_v3.py` | done; smoke run passed (11 consoles) |
 
 Order of the first v3 run (from the repository root):
 
 ```
+.venv14/bin/python doe/twospar_doe/run_doe_v3.py --stage all --smoke --workers 8   # then smoke_v3.ipynb
 .venv14/bin/python doe/twospar_doe/run_doe_v3.py --stage all --workers 12
 .venv14/bin/python doe/twospar_doe/datasets_v3.py
 .venv14/bin/python doe/twospar_doe/analyze_v3.py

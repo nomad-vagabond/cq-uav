@@ -11,6 +11,10 @@ surrogates (METHODOLOGY.md, sections 3 and 6).
     deflection_coeff_aero, deflection_coeff_weight, deflection_influence_dataset
                       tip-deflection coefficients K_q, K_g (METHODOLOGY.md 6.6)
 
+    v2 (METHODOLOGY_v2.md): GridModels (stand-in for the SplineCloud models of a v2 dataset),
+    compose_section (transformed section from the part geometry), twospar_section_v2,
+    bending_response_v2 (loads, moments, deflections and spar stresses in SI units)
+
 Aerodynamic callables have the signature cl(eta, TR, AR, alpha_deg) -> local section lift
 coefficient (based on the local chord); eta may be an array. SplineCloud models
 (splinecloud.load_model) can be wrapped in such a function.
@@ -329,3 +333,160 @@ def schrenk_aero(alpha0_deg=-4.0, cd0=0.012, oswald=0.9):
         return cd0 + cl(eta, TR, AR, alpha_deg)**2 / (pi * oswald * AR)
 
     return cl, cd
+
+
+## ---------------------------------------------------------------------------------------------
+## v2: explicit spanwise meta-models in SI units (METHODOLOGY_v2.md, sections 2.3 - 2.6)
+## ---------------------------------------------------------------------------------------------
+
+MM2, MM4 = 1e-6, 1e-12
+## responses of the part-geometry models, per part (METHODOLOGY_v2.md 2.3)
+PART_GEOMETRY = ("A_{k}_mm2", "x_c_{k}_mm", "y_c_{k}_mm", "Ix_{k}_mm4", "Iy_{k}_mm4", "Ixy_{k}_mm4",
+                 "y_max_{k}_mm", "y_min_{k}_mm")
+SECTION_RIGIDITY = ("EA_N", "EIx_Nm2", "EIy_Nm2", "EIxy_Nm2", "m_lin_kg_m", "x_na_mm", "y_na_mm")
+CONSOLE_V2 = ("m_per_L_kg_m", "struct_mass_share", "z_cg_over_L", "x_cg_mm")
+TWOSPAR_PARTS = ("front", "rear", "foam")
+
+
+class GridModels:
+    """
+    Stand-in for the SplineCloud models of one dataset: a tensor-product interpolant of every
+    response column over a full-factorial grid of the input columns.
+
+        models = GridModels(df, inputs=("eta", "c_r_mm", "TR", "tf_rel_root"))
+        models("EIx_Nm2", eta=eta_array, c_r_mm=300, TR=0.5, tf_rel_root=0.01)
+
+    The cubic spline coefficients are solved directly (sparse LU): scipy's default iterative
+    solver has an absolute tolerance, which loses the small values of responses spanning
+    several decades (e.g. the webs' own Iy, about 1e5 across the grid).
+    """
+
+    def __init__(self, df, inputs, responses=None, method="cubic"):
+        from scipy.interpolate import RegularGridInterpolator
+        from scipy.sparse.linalg import spsolve
+        self.inputs = tuple(inputs)
+        self.axes = [np.sort(df[k].unique()) for k in self.inputs]
+        shape = [len(a) for a in self.axes]
+        if len(df) != np.prod(shape):
+            raise ValueError(f"{len(df)} rows do not form a full grid {shape} over {self.inputs}")
+        df = df.sort_values(list(self.inputs))
+        self.responses = tuple(responses or [c for c in df.columns if c not in self.inputs])
+        self._models = {}
+        for name in self.responses:
+            values = df[name].to_numpy(dtype=float).reshape(shape)
+            scale = np.max(np.abs(values)) or 1.0
+            self._models[name] = (scale, RegularGridInterpolator(
+                self.axes, values / scale, method=method,
+                **({"solver": spsolve} if method in ("cubic", "quintic") else {})))
+
+    def __call__(self, name, **inputs):
+        scale, f = self._models[name]
+        args = np.broadcast_arrays(*[np.asarray(inputs[k], dtype=float) for k in self.inputs])
+        points = np.stack([a.ravel() for a in args], axis=-1)
+        return scale * f(points).reshape(args[0].shape)
+
+
+def compose_section(parts, materials):
+    """
+    Transformed section from the part geometry (METHODOLOGY_v2.md 2.4).
+
+    parts: k -> {"A_mm2", "x_c_mm", "y_c_mm", "Ix_mm4", "Iy_mm4", "Ixy_mm4"} (values or arrays)
+    materials: k -> (E [Pa], rho [kg/m^3])
+    Returns EA_N, EIx_Nm2, EIy_Nm2, EIxy_Nm2, m_lin_kg_m, x_na_mm, y_na_mm.
+    """
+    g = {k: {q: np.asarray(v, dtype=float) for q, v in p.items()} for k, p in parts.items()}
+    EA = sum(materials[k][0] * g[k]["A_mm2"] for k in g)                           ## [Pa mm^2]
+    x_na = sum(materials[k][0] * g[k]["A_mm2"] * g[k]["x_c_mm"] for k in g) / EA
+    y_na = sum(materials[k][0] * g[k]["A_mm2"] * g[k]["y_c_mm"] for k in g) / EA
+    EIx = EIy = EIxy = 0.0
+    for k, p in g.items():
+        E = materials[k][0]
+        dx, dy = p["x_c_mm"] - x_na, p["y_c_mm"] - y_na
+        EIx = EIx + E * (p["Ix_mm4"] + p["A_mm2"] * dy**2)
+        EIy = EIy + E * (p["Iy_mm4"] + p["A_mm2"] * dx**2)
+        EIxy = EIxy + E * (p["Ixy_mm4"] + p["A_mm2"] * dx * dy)
+
+    return {"EA_N": EA * MM2, "EIx_Nm2": EIx * MM4, "EIy_Nm2": EIy * MM4, "EIxy_Nm2": EIxy * MM4,
+            "m_lin_kg_m": sum(materials[k][1] * g[k]["A_mm2"] for k in g) * MM2,
+            "x_na_mm": x_na, "y_na_mm": y_na}
+
+
+def twospar_section_v2(c_r_mm, TR, tf_rel_root, rigidity=None, geometry=None, materials=None,
+                       tr_over_tf=0.5, x_ch_front=0.25, x_ch_rear=0.70):
+    """
+    Section properties of a two-spar console along eta, from the v2 models.
+
+    rigidity: callable(name, eta) for SECTION_RIGIDITY names (configured materials), or
+    geometry + materials: callable(name, eta) for the part-geometry names, and
+    k -> (E, rho) for the parts front, rear, foam (any materials; composed with 2.4).
+    The spar fibres need `geometry`; without it the stresses are not computed.
+
+    Returns a callable eta -> dict of SI section properties and the spar fibres
+    [(part, E, x_mm, y_mm), ...] for bending_response_v2.
+    """
+    t_front = tf_rel_root * c_r_mm
+
+    def section(eta):
+        chord = c_r_mm * (1 - (1 - TR) * eta)
+        if rigidity is not None:
+            props = {name: rigidity(name, eta) for name in SECTION_RIGIDITY}
+        else:
+            parts = {k: {q.format(k=k).replace(f"_{k}", ""): geometry(q.format(k=k), eta) for q in PART_GEOMETRY[:6]}
+                     for k in TWOSPAR_PARTS}
+            props = compose_section(parts, materials)
+        props["chord_mm"] = chord
+        fibres = []
+        if geometry is not None and materials is not None:
+            for k, x_rel, t in (("front", x_ch_front, t_front), ("rear", x_ch_rear, tr_over_tf * t_front)):
+                for side in ("max", "min"):
+                    y = geometry(f"y_{side}_{k}_mm", eta)
+                    for s in (-1, 1):
+                        fibres.append((k, materials[k][0], x_rel * chord + s * 0.5 * t, y))
+        props["fibres"] = fibres
+        return props
+
+    return section
+
+
+def bending_response_v2(c_r_mm, L_mm, TR, section, cl, cd=None, alpha_deg=0.0, velocity=None, q_inf=None,
+                        load_factor=1.0, include_weight=True, point_loads=(), n_eta=201, eta=None,
+                        g=STANDARD_GRAVITY, rho_air=AIR_DENSITY):
+    """
+    Coupled bending of a console from the v2 models (METHODOLOGY_v2.md 2.5, 2.6).
+
+    section: callable eta -> dict with chord_mm, EIx_Nm2, EIy_Nm2, EIxy_Nm2, m_lin_kg_m,
+    x_na_mm, y_na_mm and optional fibres (see twospar_section_v2);
+    cl, cd: callables (eta, TR, AR, alpha_deg); point_loads: (eta_p, F [N]) along +y.
+    """
+    if q_inf is None:
+        q_inf = 0.5 * rho_air * velocity**2
+    eta = np.linspace(0.0, 1.0, n_eta) if eta is None else np.asarray(eta, dtype=float)
+    L, c_r = L_mm * 1e-3, c_r_mm * 1e-3
+    AR = 4 * L / (c_r * (1 + TR))
+    z = L * eta
+    p = section(eta)
+    c = p["chord_mm"] * 1e-3
+
+    alpha = np.radians(alpha_deg)
+    c_l = _eval_aero(cl, eta, TR, AR, alpha_deg)
+    c_d = _eval_aero(cd, eta, TR, AR, alpha_deg) if cd is not None else np.zeros_like(eta)
+    c_n = c_l * np.cos(alpha) + c_d * np.sin(alpha)
+    c_c = c_d * np.cos(alpha) - c_l * np.sin(alpha)
+    q_y = q_inf * c * c_n - (load_factor * g * p["m_lin_kg_m"] if include_weight else 0.0)
+    q_x = q_inf * c * c_c
+
+    res = solve_cantilever(z, q_y, q_x, p["EIx_Nm2"], p["EIy_Nm2"], p["EIxy_Nm2"],
+                           point_loads=[(L * e, F) for e, F in point_loads])
+
+    out = {"eta": eta, "z": z, "AR": AR, "c_l": c_l, "c_d": c_d, "q_y": q_y, "q_x": q_x, **res,
+           "w_tip": res["w"][-1], "w_tip_rel": res["w"][-1] / L, "u_tip": res["u"][-1],
+           "lift": np.trapezoid(q_inf * c * c_l, z), "mass": np.trapezoid(p["m_lin_kg_m"], z)}
+
+    if p.get("fibres"):
+        sig = np.array([-E * (res["kappa_w"] * (y - p["y_na_mm"]) + res["kappa_u"] * (x - p["x_na_mm"])) * 1e-3
+                        for _, E, x, y in p["fibres"]])
+        i_fibre, i_eta = np.unravel_index(np.argmax(np.abs(sig)), sig.shape)
+        out.update(max_spar_stress=sig[i_fibre, i_eta], max_stress_eta=eta[i_eta],
+                   max_stress_part=p["fibres"][i_fibre][0])
+
+    return out

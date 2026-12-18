@@ -28,7 +28,7 @@ import time
 import traceback
 import warnings
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field, asdict, replace
 
 import numpy as np
 import pandas as pd
@@ -51,12 +51,19 @@ STAGES = ("main", "size", "validation")
 INPUTS = ("eta", "c_r_mm", "TR", "tf_rel_root")
 
 
-## eta stations: "uniform" (n_eta stations, constant step) or "adaptive" (the 23 stations of the
-## 2026-12-17 run: step 0.05 up to 0.9, then 0.025 to the tip, where the properties change fastest)
-ETA_SPACINGS = ("uniform", "adaptive")
+## eta stations:
+##   "graded"   n_eta stations eta = 1 - (1 - u)^1.7 with u uniform: clustered towards the tip, where
+##              the foam's second moments (~ chord^4) change fastest on strongly tapered consoles
+##              (METHODOLOGY_v3.md 3.5); 8 stations: 0, 0.231, 0.436, 0.614, 0.763, 0.881, 0.963, 1
+##   "uniform"  n_eta stations, constant step
+##   "adaptive" the 23 stations of the 2026-12-17 run: step 0.05 up to 0.9, then 0.025 to the tip
+ETA_SPACINGS = ("graded", "uniform", "adaptive")
+ETA_GRADING = 1.7
 
 
 def eta_levels(spacing="uniform", n_eta=8):
+    if spacing == "graded":
+        return [round(float(1 - (1 - u)**ETA_GRADING), 3) for u in np.linspace(0.0, 1.0, n_eta)]
     if spacing == "uniform":
         return [round(float(e), 6) for e in np.linspace(0.0, 1.0, n_eta)]
     if spacing == "adaptive":
@@ -66,8 +73,16 @@ def eta_levels(spacing="uniform", n_eta=8):
 
 ## main-grid presets (METHODOLOGY_v2.md 3.4); --grid selects one
 GRIDS = {
-    ## 8 levels per input: c_r geometric, TR refined at low taper, eta uniform
+    ## 8 c_r x 8 TR x 5 tf_rel_root x 8 eta (METHODOLOGY_v3.md 3.5): c_r and TR geometric, eta graded
+    ## towards the tip; 5 tf_rel_root levels fit as well as 8 (the responses are near-cubic in it)
     "compact": {
+        "root_chords_mm": [150.0, 178.0, 212.0, 251.0, 298.0, 354.0, 421.0, 500.0],
+        "taper_ratios": [0.2, 0.252, 0.317, 0.399, 0.502, 0.631, 0.795, 1.0],
+        "rel_spar_thicknesses": [0.0025, 0.005, 0.01, 0.015, 0.02],
+        "eta_spacing": "graded", "n_eta": 8,
+    },
+    ## the first v2-code compact layout (2026-12-18 v3 run): TR from 0.2 in steps of 0.1, uniform eta
+    "compact_uniform": {
         "root_chords_mm": [150.0, 178.0, 212.0, 251.0, 298.0, 354.0, 421.0, 500.0],
         "taper_ratios": [0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.85, 1.0],
         "rel_spar_thicknesses": [0.0025, 0.005, 0.0075, 0.01, 0.0125, 0.015, 0.0175, 0.02],
@@ -105,6 +120,8 @@ class StudyConfigV2:
     ## validation consoles (Latin hypercube; c_r log-uniform)
     n_validation: int = 20
     validation_seed: int = 2026
+    validation_midpoints: bool = True     ## validation consoles also cut midway between the eta stations,
+                                          ## so that the checks test the interpolation along eta
 
     ## family constants
     tr_over_tf: float = 0.5
@@ -278,7 +295,17 @@ def config_dict(config, stage):
     return d
 
 
+def stage_config(config, stage):
+    """The validation stage adds the midpoints between the eta stations (validation_midpoints)"""
+    if stage != "validation" or not config.validation_midpoints:
+        return config
+    e = config.etas
+    mids = [round((a + b) / 2, 6) for a, b in zip(e[:-1], e[1:])]
+    return replace(config, etas=sorted(set(e) | set(mids)))
+
+
 def run_stage(config, stage, out_dir, airfoil, workers=1, station=None):
+    config = stage_config(config, stage)
     stage_dir = os.path.join(out_dir, stage)
     os.makedirs(stage_dir, exist_ok=True)
     tasks = config.tasks(stage)
@@ -323,7 +350,8 @@ def main():
     parser.add_argument("--out", default=None, help="results folder (default: results/v2/)")
     parser.add_argument("--grid", choices=list(GRIDS), default="compact", help="main-grid preset (default: compact)")
     parser.add_argument("--eta-spacing", choices=ETA_SPACINGS, default=None,
-                        help="eta stations: uniform (constant step) or adaptive (refined near the tip); "
+                        help="eta stations: graded (8 stations clustered towards the tip), uniform (constant step) "
+                             "or adaptive (the 23 refined stations of the 2026-12-17 run); "
                              "default: the preset's")
     parser.add_argument("--n-eta", type=int, default=None, help="number of uniform eta stations (default: the preset's)")
     args = parser.parse_args()

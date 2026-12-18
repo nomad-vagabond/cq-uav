@@ -504,6 +504,11 @@ $c_r = 150$ mm, $\mathrm{TR} = 0.2$ and $t_f/c_r = 0.25\,\%$: a 30 mm tip chord 
 `run_doe_v2.py --grid` selects a preset. `--eta-spacing` (`uniform` or `adaptive`) and
 `--n-eta` override its stations.
 
+> **Note (2026-12-18).** The `compact` layout in the table below is now the preset
+> `compact_uniform`. The preset named `compact` was changed for v3 to geometric TR levels,
+> $\eta$ stations graded towards the tip and 5 levels of $t_f/c_r$, after the first v3 run
+> showed fit errors of a few per cent at the tip with this layout (`METHODOLOGY_v3.md`, 3.5).
+
 | Input | `compact` (default) | Count | `refined` (2026-12-17 run) | Count |
 |---|---|---|---|---|
 | $\eta$ | uniform: 0, 1/7, …, 1 | 8 | adaptive: 0, 0.05, …, 0.90, 0.925, 0.95, 0.975, 1 | 23 |

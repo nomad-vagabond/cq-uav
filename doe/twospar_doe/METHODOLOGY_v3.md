@@ -502,12 +502,19 @@ root rigidity $EI_x$, not at equal parameter values:
    - Use at least 8 geometric levels of $c_r$ over 150–500 mm. A cubic spline through a pure
      $c_r^4$ law is off by at most 0.15 % with 7 levels, 0.081 % with 8 and 0.045 % with 9
      (v2, 3.5).
-   - The $\eta$ stations are uniform by default. An adaptive layout refined near the tip
-     remains available.
+   - Space every input to the fastest law a response follows along it. The foam's second
+     moments grow as the chord to the fourth power, and the chord is $c_r\,[1-(1-\mathrm{TR})\eta]$.
+     So along $c_r$ and $\mathrm{TR}$ use geometric levels, and grade the $\eta$ stations
+     towards the tip (3.5). With 8 uniform stations and TR levels 0.2, 0.3, …, a cubic spline
+     through this law is off by up to 4 % near the tip of the most tapered consoles.
+   - A direction in which every response is at most cubic needs only a few levels: 5 levels of
+     the two-spar family parameter fit as well as 8 (3.5).
 2. **Size check:** the corners of the grid in $c_r$, $\mathrm{TR}$ and the family parameter,
    built at two other lengths. Every section response must match the main grid.
 3. **Validation consoles:** about 20 consoles with random $(c_r, \mathrm{TR}$, family
-   parameter$)$ inside the box (Latin hypercube), never used for fitting.
+   parameter$)$ inside the box (Latin hypercube), never used for fitting. They are cut at the
+   grid's $\eta$ stations and midway between them, so that the checks also test the
+   interpolation along $\eta$.
 4. **Each console is weighed** from its CAD solids, for the validation console models.
 
 **Acceptance checks** (run by the analysis script, with the fitted models or a stand-in
@@ -599,16 +606,38 @@ $1.7 \cdot 10^{-4}$, the CAD tolerance at the smallest consoles.
 
 ### 3.5 DoE grid
 
-`run_doe_v3.py --grid` (the same presets as `run_doe_v2.py`) selects a preset. `--eta-spacing` (`uniform` or `adaptive`) and
-`--n-eta` override its stations.
+`run_doe_v3.py --grid` (the same presets as `run_doe_v2.py`) selects a preset.
+`--eta-spacing` (`graded`, `uniform` or `adaptive`) and `--n-eta` override its stations.
 
 | Input | `compact` (default) | Count | `refined` (2026-12-17 run) | Count |
 |---|---|---|---|---|
-| $\eta$ | uniform: 0, 1/7, …, 1 | 8 | adaptive: 0, 0.05, …, 0.90, 0.925, 0.95, 0.975, 1 | 23 |
-| $c_r$ [mm] | 150, 178, 212, 251, 298, 354, 421, 500 | 8 | 150, 174, 203, 236, 274, 318, 370, 430, 500 | 9 |
-| $\mathrm{TR}$ | 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.85, 1.0 | 8 | 0.2, 0.25, 0.3, 0.35, 0.4, 0.5, …, 1.0 | 11 |
-| $t_f/c_r$ | 0.25, 0.50, …, 2.00 % | 8 | the same | 8 |
-| Consoles / sections | | 512 / 4 096 | | 792 / 18 216 |
+| $\eta$ | graded: 0, 0.231, 0.436, 0.614, 0.763, 0.881, 0.963, 1 | 8 | adaptive: 0, 0.05, …, 0.90, 0.925, 0.95, 0.975, 1 | 23 |
+| $c_r$ [mm] | 150, 178, 212, 251, 298, 354, 421, 500 (geometric) | 8 | 150, 174, 203, 236, 274, 318, 370, 430, 500 | 9 |
+| $\mathrm{TR}$ | 0.2, 0.252, 0.317, 0.399, 0.502, 0.631, 0.795, 1.0 (geometric) | 8 | 0.2, 0.25, 0.3, 0.35, 0.4, 0.5, …, 1.0 | 11 |
+| $t_f/c_r$ | 0.25, 0.5, 1.0, 1.5, 2.0 % | 5 | 0.25, 0.50, …, 2.00 % | 8 |
+| Consoles / sections | | 320 / 2 560 | | 792 / 18 216 |
+
+The graded stations are $\eta = 1 - (1-u)^{1.7}$ with $u$ uniform. The exponent 1.7 minimises
+the worst cubic-spline error of the chord-to-the-fourth law over $0.2 \le \mathrm{TR} \le 1$:
+$9.3 \cdot 10^{-4}$, against $3.9 \cdot 10^{-2}$ for uniform stations. Together with the
+geometric TR levels, the worst error of that law on the $(\eta, \mathrm{TR})$ grid is
+$3.0 \cdot 10^{-3}$ (median $5.5 \cdot 10^{-5}$), against $4.2 \cdot 10^{-2}$ for the first
+layout. That worst case lies at the tip, where the values are below 1 % of their maximum and
+the limit is $10^{-2}$ (2.10).
+
+**Why 5 levels of $t_f/c_r$.** The responses are nearly polynomial in $t_f/c_r$ of degree at
+most 3: the webs' areas and $I_x$ are linear in their thickness, their own $I_y$ is cubic,
+and the foam loses the web area. A cubic spline reproduces these exactly. Refitting the first
+v3 run with 5 of its 8 levels left every fit error at the validation consoles unchanged (worst
+away from the tip $8.6 \cdot 10^{-4}$ against $8.8 \cdot 10^{-4}$). With 4 levels it doubled.
+
+**History.** The first v3 run (2026-12-18) used 8 uniform stations, TR levels
+0.2, 0.3, …, 0.85, 1.0, and 8 levels of $t_f/c_r$ (preset `compact_uniform`, 512 consoles,
+4 096 sections). It failed two checks, both at the tip of the validation console
+$c_r = 196$ mm, $\mathrm{TR} = 0.223$: foam $I_x$, $I_y$ off by $2.7 \cdot 10^{-2}$, and composed
+$EI_y$ off by $1.5 \cdot 10^{-3}$. Compared with the 23 stations of the v2 `refined` run, the same
+models were off by up to $4.7 \cdot 10^{-2}$ between its $\eta$ stations. The current `compact`
+preset addresses both.
 
 The taper ratio spans $0.2 \le \mathrm{TR} \le 1$ in every stage: the grid levels, the size check
 and the validation consoles, which are drawn inside the grid's range. Both presets build at

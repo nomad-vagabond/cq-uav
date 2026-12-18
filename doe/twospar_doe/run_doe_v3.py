@@ -118,7 +118,8 @@ def main():
     parser.add_argument("--out", default=None, help="results folder (default: results/v3/)")
     parser.add_argument("--grid", choices=list(GRIDS), default="compact", help="main-grid preset (default: compact)")
     parser.add_argument("--eta-spacing", choices=ETA_SPACINGS, default=None,
-                        help="eta stations: uniform (constant step) or adaptive (refined near the tip); "
+                        help="eta stations: graded (8 stations clustered towards the tip), uniform (constant step) "
+                             "or adaptive (the 23 refined stations of the 2026-12-17 run); "
                              "default: the preset's")
     parser.add_argument("--n-eta", type=int, default=None, help="number of uniform eta stations (default: the preset's)")
     args = parser.parse_args()

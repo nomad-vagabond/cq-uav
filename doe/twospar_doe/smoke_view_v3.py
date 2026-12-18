@@ -22,7 +22,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
-from run_doe_v2 import StudyConfigV2, STAGES, PARTS, build_console, load_airfoil     ## also sets up sys.path
+from run_doe_v2 import (StudyConfigV2, STAGES, PARTS, build_console, load_airfoil,   ## also sets up sys.path
+                        DEFAULT_AIRFOIL, DEFAULT_AIRFOIL_GROUP, default_out_dir, check_airfoil)
 from run_doe_v3 import cut_section, shear_geometry, _rectangle
 from coupling import PART_SET, part_column
 from datasets_v3 import COMPONENTS, PART_MODELS
@@ -45,8 +46,15 @@ CAD_SECTION_COLORS = {"front": cq.Color(0.18, 0.44, 0.84), "rear": cq.Color(0.85
 
 
 ## Results
+def smoke_results(airfoil=DEFAULT_AIRFOIL, group=DEFAULT_AIRFOIL_GROUP):
+    """Smoke-results folder of run_doe_v3.py --smoke --airfoil <airfoil> (short names accepted)"""
+    return default_out_dir("v3", check_airfoil(group, airfoil), smoke=True)
+
+
 def load_smoke(results=SMOKE_RESULTS):
     """(config dict, consoles of all stages with a 'stage' column, stations of all stages)"""
+    if not os.path.isdir(os.path.join(results, "main")):
+        raise FileNotFoundError(f"No smoke results in {results}: run run_doe_v3.py --stage all --smoke first")
     consoles, stations, config = [], [], None
     for stage in STAGES:
         d = os.path.join(results, stage)
@@ -204,7 +212,8 @@ def plot_section(build, stations, console, eta):
     ax.autoscale_view()
     ax.set_xlabel("x from the local leading edge [mm]")
     ax.set_ylabel("y [mm]")
-    ax.set_title(f"{console}: cr = {row.c_r_mm:.4g} mm, TR = {row.TR:.3g}, tf/cr = {100*row.tf_rel_root:.3g} %, "
+    airfoil = build.config.airfoil_name.split(" (")[0]
+    ax.set_title(f"{airfoil}, {console}: cr = {row.c_r_mm:.4g} mm, TR = {row.TR:.3g}, tf/cr = {100*row.tf_rel_root:.3g} %, "
                  f"η = {eta:g} (chord {row.chord_mm:.1f} mm). Dots: part centroids; dotted: bounding boxes",
                  loc="left", fontsize=10)
     ax.legend(handles=[Line2D([], [], color=PART_COLORS[k], linewidth=6, label=COMPONENTS[k][0].replace("_", " "))
@@ -253,7 +262,7 @@ def plot_section(build, stations, console, eta):
 
 
 ## Spanwise models
-def plot_component_models(stations, component, stage="main"):
+def plot_component_models(stations, component, stage="main", airfoil=""):
     """
     All 14 models of one component against eta, one line per smoke console of the stage.
     Colour: root chord (light = smallest); line style: taper ratio; marker: tf/cr.
@@ -289,8 +298,8 @@ def plot_component_models(stations, component, stage="main"):
                + [Line2D([], [], color=INK_2, marker=markers[t], linestyle="none", label=f"tf/cr = {100*t:g} %")
                   for t in tfs])
     axes.flat[-1].legend(handles=handles, loc="center", frameon=False, fontsize=9)
-    fig.suptitle(f"{COMPONENTS[component][0].replace('_', ' ')}: the 14 primary models at the {stage} smoke "
-                 f"consoles (log scale where all values are positive)", x=0.01, ha="left")
+    fig.suptitle(f"{airfoil + ', ' if airfoil else ''}{COMPONENTS[component][0].replace('_', ' ')}: the 14 primary "
+                 f"models at the {stage} smoke consoles (log scale where all values are positive)", x=0.01, ha="left")
     fig.tight_layout()
     return fig
 

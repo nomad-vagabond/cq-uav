@@ -651,6 +651,14 @@ within $3 \cdot 10^{-4}$ of CAD. The worst error at the strongly tapered console
 $2.7 \cdot 10^{-2}$ to $2.7 \cdot 10^{-3}$, below its small-value limit. The current TR levels
 address the remaining failures.
 
+The first run with the current preset (2026-12-18, NACA 2412, `--airfoil "NACA 2412"`, 320
+consoles, 2 560 sections, 2.7 min on 12 workers) passed every check. All 42 primary models
+were within $10^{-3}$ at the 300 validation stations, including the midpoints between the
+$\eta$ stations. The worst was the foam's $I_y$ at $8.2 \cdot 10^{-4}$, against
+$9.4 \cdot 10^{-4}$ predicted, and no longer at the tip. The composed section was within
+$7.4 \cdot 10^{-4}$ of CAD, and the tip deflection within $7.2 \cdot 10^{-4}$. The NACA 4412
+family has not yet been rerun with this preset.
+
 The taper ratio spans $0.2 \le \mathrm{TR} \le 1$ in every stage: the grid levels, the size check
 and the validation consoles, which are drawn inside the grid's range. Both presets build at
 $L_\mathrm{ref} = 1000$ mm. Both add 16 size-check consoles (the

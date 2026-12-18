@@ -43,6 +43,7 @@ from run_doe import MATERIALS, PARTS, SPAR_PARTS, build_console, load_airfoil   
 from OCP.GProp import GProp_GProps
 from OCP.BRepGProp import BRepGProp
 from cquav.constants import VOLUME_INTEGRATION_TOLERANCE
+from cquav.wing.airfoil import load_airfoils_collection
 
 
 STAGES = ("main", "size", "validation")
@@ -60,6 +61,41 @@ INPUTS = ("eta", "c_r_mm", "TR", "tf_rel_root")
 ETA_SPACINGS = ("graded", "uniform", "adaptive")
 ETA_GRADING = 1.7
 
+## airfoil of the family (root and tip), from cquav's airfoil collection; --airfoil selects another
+DEFAULT_AIRFOIL_GROUP = "NACA 4 digit airfoils"
+DEFAULT_AIRFOIL = "NACA 4412 (naca4412-il)"
+
+
+def airfoil_slug(name):
+    """Short folder-safe name: "NACA 2412 (naca2412-il)" -> "naca2412" """
+    inner = name[name.find("(") + 1:name.rfind(")")] if "(" in name else name
+    return inner.removesuffix("-il").replace(" ", "_").lower()
+
+
+def default_out_dir(version, airfoil_name, smoke=False):
+    """results/<version>[_<airfoil>][_smoke]: the default airfoil keeps the plain folder names"""
+    name = version + ("" if airfoil_name == DEFAULT_AIRFOIL else f"_{airfoil_slug(airfoil_name)}")
+    return os.path.join(HERE, "results", name + ("_smoke" if smoke else ""))
+
+
+def check_airfoil(group, name):
+    """
+    Full collection name of the airfoil: the exact name, or a unique match of a short form such as
+    "NACA 2412"; raises with the candidates otherwise
+    """
+    collection = load_airfoils_collection()
+    if group not in collection:
+        raise SystemExit(f"Unknown airfoil group {group!r}; groups: {', '.join(collection)}")
+    if name in collection[group]:
+        return name
+    key = name.lower().replace(" ", "")
+    close = [n for n in collection[group] if n.lower().replace(" ", "").startswith(key)
+             or f"({key}" in n.lower().replace(" ", "")]
+    if len(close) == 1:
+        return close[0]
+    raise SystemExit(f"Airfoil {name!r} not in group {group!r}"
+                     + (f"; candidates: {', '.join(close)}" if close else ""))
+
 
 def eta_levels(spacing="uniform", n_eta=8):
     if spacing == "graded":
@@ -73,9 +109,17 @@ def eta_levels(spacing="uniform", n_eta=8):
 
 ## main-grid presets (METHODOLOGY_v2.md 3.4); --grid selects one
 GRIDS = {
-    ## 8 c_r x 8 TR x 5 tf_rel_root x 8 eta (METHODOLOGY_v3.md 3.5): c_r and TR geometric, eta graded
-    ## towards the tip; 5 tf_rel_root levels fit as well as 8 (the responses are near-cubic in it)
+    ## 8 c_r x 8 TR x 5 tf_rel_root x 8 eta (METHODOLOGY_v3.md 3.5): c_r geometric; TR levels that
+    ## minimise the worst cubic-spline error of TR^4 (dense at both ends); eta graded towards the tip;
+    ## 5 tf_rel_root levels fit as well as 8 (the responses are near-cubic in it)
     "compact": {
+        "root_chords_mm": [150.0, 178.0, 212.0, 251.0, 298.0, 354.0, 421.0, 500.0],
+        "taper_ratios": [0.2, 0.224, 0.289, 0.382, 0.512, 0.69, 0.856, 1.0],
+        "rel_spar_thicknesses": [0.0025, 0.005, 0.01, 0.015, 0.02],
+        "eta_spacing": "graded", "n_eta": 8,
+    },
+    ## the second v3 run (2026-12-18): geometric TR levels
+    "compact_geometric": {
         "root_chords_mm": [150.0, 178.0, 212.0, 251.0, 298.0, 354.0, 421.0, 500.0],
         "taper_ratios": [0.2, 0.252, 0.317, 0.399, 0.502, 0.631, 0.795, 1.0],
         "rel_spar_thicknesses": [0.0025, 0.005, 0.01, 0.015, 0.02],
@@ -127,8 +171,8 @@ class StudyConfigV2:
     tr_over_tf: float = 0.5
     x_ch_front: float = 0.25
     x_ch_rear: float = 0.70
-    airfoil_group: str = "NACA 4 digit airfoils"
-    airfoil_name: str = "NACA 4412 (naca4412-il)"
+    airfoil_group: str = DEFAULT_AIRFOIL_GROUP
+    airfoil_name: str = DEFAULT_AIRFOIL
     chord_align_factor: float = 0.25
     spar_material: str = "PLYWOOD"
     foam_material: str = "XPS_FOAM"
@@ -144,8 +188,12 @@ class StudyConfigV2:
         etas = eta_levels(spacing, n)
         return cls(grid=grid, eta_spacing=spacing, n_eta=len(etas), etas=etas, **g)
 
+    def with_airfoil(self, name=None, group=None):
+        return replace(self, airfoil_name=name or self.airfoil_name, airfoil_group=group or self.airfoil_group)
+
     def smoke(self):
-        return StudyConfigV2(
+        """A few extreme consoles; keeps the airfoil and the family constants"""
+        return replace(self,
             root_chords_mm=[150.0, 500.0], taper_ratios=[0.2, 1.0], rel_spar_thicknesses=[0.0025, 0.02],
             grid="smoke", eta_spacing="custom", n_eta=4, etas=[0.0, 0.5, 0.975, 1.0], size_root_chords_mm=[150.0], size_taper_ratios=[0.2],
             size_rel_spar_thicknesses=[0.02], size_lengths_mm=[2000.0], n_validation=2)
@@ -354,14 +402,20 @@ def main():
                              "or adaptive (the 23 refined stations of the 2026-12-17 run); "
                              "default: the preset's")
     parser.add_argument("--n-eta", type=int, default=None, help="number of uniform eta stations (default: the preset's)")
+    parser.add_argument("--airfoil", default=DEFAULT_AIRFOIL,
+                        help=f"airfoil name in the cquav collection (default: {DEFAULT_AIRFOIL!r})")
+    parser.add_argument("--airfoil-group", default=DEFAULT_AIRFOIL_GROUP,
+                        help=f"airfoil group in the cquav collection (default: {DEFAULT_AIRFOIL_GROUP!r})")
     args = parser.parse_args()
+    args.airfoil = check_airfoil(args.airfoil_group, args.airfoil)
 
-    config = StudyConfigV2.from_grid(args.grid, args.eta_spacing, args.n_eta)
+    config = StudyConfigV2.from_grid(args.grid, args.eta_spacing, args.n_eta).with_airfoil(args.airfoil, args.airfoil_group)
     if args.smoke:
         config = config.smoke()
     print(f"Grid {config.grid}: {len(config.root_chords_mm)} c_r x {len(config.taper_ratios)} TR x "
           f"{len(config.rel_spar_thicknesses)} tf_rel_root x {len(config.etas)} eta ({config.eta_spacing})", flush=True)
-    out_dir = os.path.normpath(args.out or os.path.join(HERE, "results", "v2_smoke" if args.smoke else "v2"))
+    out_dir = os.path.normpath(args.out or default_out_dir("v2", config.airfoil_name, args.smoke))
+    print(f"Airfoil {config.airfoil_name} -> {os.path.relpath(out_dir)}", flush=True)
 
     airfoil = load_airfoil(config)
     stages = STAGES if args.stage == "all" else (args.stage,)

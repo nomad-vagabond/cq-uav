@@ -613,17 +613,21 @@ $1.7 \cdot 10^{-4}$, the CAD tolerance at the smallest consoles.
 |---|---|---|---|---|
 | $\eta$ | graded: 0, 0.231, 0.436, 0.614, 0.763, 0.881, 0.963, 1 | 8 | adaptive: 0, 0.05, …, 0.90, 0.925, 0.95, 0.975, 1 | 23 |
 | $c_r$ [mm] | 150, 178, 212, 251, 298, 354, 421, 500 (geometric) | 8 | 150, 174, 203, 236, 274, 318, 370, 430, 500 | 9 |
-| $\mathrm{TR}$ | 0.2, 0.252, 0.317, 0.399, 0.502, 0.631, 0.795, 1.0 (geometric) | 8 | 0.2, 0.25, 0.3, 0.35, 0.4, 0.5, …, 1.0 | 11 |
+| $\mathrm{TR}$ | 0.2, 0.224, 0.289, 0.382, 0.512, 0.69, 0.856, 1.0 (optimised) | 8 | 0.2, 0.25, 0.3, 0.35, 0.4, 0.5, …, 1.0 | 11 |
 | $t_f/c_r$ | 0.25, 0.5, 1.0, 1.5, 2.0 % | 5 | 0.25, 0.50, …, 2.00 % | 8 |
 | Consoles / sections | | 320 / 2 560 | | 792 / 18 216 |
 
 The graded stations are $\eta = 1 - (1-u)^{1.7}$ with $u$ uniform. The exponent 1.7 minimises
 the worst cubic-spline error of the chord-to-the-fourth law over $0.2 \le \mathrm{TR} \le 1$:
-$9.3 \cdot 10^{-4}$, against $3.9 \cdot 10^{-2}$ for uniform stations. Together with the
-geometric TR levels, the worst error of that law on the $(\eta, \mathrm{TR})$ grid is
-$3.0 \cdot 10^{-3}$ (median $5.5 \cdot 10^{-5}$), against $4.2 \cdot 10^{-2}$ for the first
-layout. That worst case lies at the tip, where the values are below 1 % of their maximum and
-the limit is $10^{-2}$ (2.10).
+$9.3 \cdot 10^{-4}$, against $3.9 \cdot 10^{-2}$ for uniform stations.
+
+The TR levels minimise the worst cubic-spline error of $\mathrm{TR}^4$, the law of the foam's
+second moments at the tip: $4.6 \cdot 10^{-4}$. The levels are dense at both ends, where the
+spline's end conditions act. Geometric levels reach $2.9 \cdot 10^{-3}$, mostly in the wide
+last interval 0.795–1. On the $(\eta, \mathrm{TR})$ grid the worst error of the chord-to-the-fourth
+law is $9.4 \cdot 10^{-4}$ (median $4.7 \cdot 10^{-5}$), against $3.0 \cdot 10^{-3}$ with
+geometric TR levels and $4.2 \cdot 10^{-2}$ for the first layout. Laws of degree 3 or less
+(the webs' $I_x$ grows as the cube of the chord) are reproduced exactly by any layout.
 
 **Why 5 levels of $t_f/c_r$.** The responses are nearly polynomial in $t_f/c_r$ of degree at
 most 3: the webs' areas and $I_x$ are linear in their thickness, their own $I_y$ is cubic,
@@ -636,8 +640,16 @@ away from the tip $8.6 \cdot 10^{-4}$ against $8.8 \cdot 10^{-4}$). With 4 level
 4 096 sections). It failed two checks, both at the tip of the validation console
 $c_r = 196$ mm, $\mathrm{TR} = 0.223$: foam $I_x$, $I_y$ off by $2.7 \cdot 10^{-2}$, and composed
 $EI_y$ off by $1.5 \cdot 10^{-3}$. Compared with the 23 stations of the v2 `refined` run, the same
-models were off by up to $4.7 \cdot 10^{-2}$ between its $\eta$ stations. The current `compact`
-preset addresses both.
+models were off by up to $4.7 \cdot 10^{-2}$ between its $\eta$ stations.
+
+The second v3 run (2026-12-18, preset `compact_geometric`: geometric TR levels, graded
+$\eta$, 5 levels of $t_f/c_r$, 320 consoles, 2 560 sections) passed every check except the
+per-model fit limit. The foam's $I_x$ and $I_y$ exceeded $10^{-3}$ at 10 and 9 of 300
+validation stations: up to $1.5 \cdot 10^{-3}$, at the tips of consoles with
+$\mathrm{TR} = 0.85$–$0.95$, inside the last TR interval. The composed rigidities there were
+within $3 \cdot 10^{-4}$ of CAD. The worst error at the strongly tapered console fell from
+$2.7 \cdot 10^{-2}$ to $2.7 \cdot 10^{-3}$, below its small-value limit. The current TR levels
+address the remaining failures.
 
 The taper ratio spans $0.2 \le \mathrm{TR} \le 1$ in every stage: the grid levels, the size check
 and the validation consoles, which are drawn inside the grid's range. Both presets build at
@@ -680,7 +692,14 @@ To be completed when the tubed console is modelled. These points follow from the
   included.
 - **Spanwise steps** in the family parameter make the properties discontinuous in $\eta$.
   Model each segment's parts separately and switch between them in the composition.
-- **Another airfoil, or other positions or ratios,** make a new family sheet.
+- **Another airfoil, or other positions or ratios,** make a new family sheet. The airfoil is
+  selected with `--airfoil` (a name of the cquav collection, or a unique short form such as
+  `"NACA 2412"`; `--airfoil-group` for other groups). `run_doe_v3.py` then writes to
+  `results/v3_<airfoil>/` (for example `results/v3_naca2412/`), and `datasets_v3.py` and
+  `analyze_v3.py` take the same `--airfoil` to find that folder. The airfoil enters the
+  stand-in loads through its zero-lift angle, read from its polar at $Re = 10^6$. The v1
+  reference check exists only for NACA 4412. For other airfoils the analysis reports the same
+  example console without a criterion.
 - **Reynolds number.** The aerodynamic surrogates are assumed independent of it.
 
 ## 6. Implementation status

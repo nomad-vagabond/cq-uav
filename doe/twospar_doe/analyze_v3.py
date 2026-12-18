@@ -8,7 +8,7 @@ applied at reuse; the CAD composite and the CAD weighing only validate them.
 
 Usage (from the repository root), after run_doe_v3.py and datasets_v3.py:
 
-    .venv14/bin/python doe/twospar_doe/analyze_v3.py [--results doe/twospar_doe/results/v3]
+    .venv14/bin/python doe/twospar_doe/analyze_v3.py [--airfoil "NACA 2412"] [--results <folder>]
 
 Writes results/v3/tables/ (acceptance.csv, fit_errors.csv, validation_consoles.csv) and
 figures to results/v3/figures/.
@@ -36,6 +36,7 @@ from analyze import setup_style, save, check_integrator, INK, INK_2, ORDINAL_5
 from analyze_v2 import error as error_v2, metric_name as metric_name_v2, POSITIVE, V1_EXAMPLE, FLIGHT
 from datasets_v2 import load_stage, SECTION_INPUTS, CONSOLE_INPUTS
 from datasets_v3 import COMPONENTS, PART_MODELS
+from run_doe_v2 import DEFAULT_AIRFOIL, DEFAULT_AIRFOIL_GROUP, default_out_dir, check_airfoil
 
 
 PARTS = tuple(COMPONENTS)                          ## front, rear, foam
@@ -178,12 +179,23 @@ def scaling_check(main_st):
     return worst
 
 
+def zero_lift_angle(config, reynolds=1e6):
+    """Zero-lift angle [deg] of the study's airfoil, from its polar in the cquav collection"""
+    from types import SimpleNamespace
+    from scipy.optimize import brentq
+    from run_doe_v2 import load_airfoil
+    airfoil = load_airfoil(SimpleNamespace(airfoil_group=config["airfoil_group"], airfoil_name=config["airfoil_name"]))
+    return brentq(lambda a: float(airfoil.eval_cl(a, reynolds)), -10.0, 5.0)
+
+
 def acceptance(results):
     config, main_cons, main_st = load_stage(results, "main")
     _, size_cons, size_st = load_stage(results, "size")
     _, val_cons, val_st = load_stage(results, "validation")
     materials = materials_of(config)
-    cl, cd = schrenk_aero()
+    ## stand-in loads with the airfoil's own zero-lift angle (NACA 4412: -4.4 deg, NACA 2412: -2.2 deg)
+    alpha0 = zero_lift_angle(config)
+    cl, cd = schrenk_aero(alpha0_deg=alpha0)
     models, planform = fit_models(main_st)
 
     rows = []
@@ -225,16 +237,26 @@ def acceptance(results):
         f"worst {c}; CAD tolerances are absolute, so the smallest consoles deviate most")
 
     e = V1_EXAMPLE
-    r = bending_response_v3(e["c_r_mm"], e["L_mm"], e["TR"],
-                            geometry_callable(models, e["c_r_mm"], e["TR"], e["tf_rel_root"]),
-                            materials, cl, cd, **FLIGHT)
-    p = r["parts"]
-    add("v1 coupling example reproduced from the primary models (w_tip)", abs(1e3 * r["w_tip"] / e["w_tip_mm"] - 1),
-        5e-3, f"w_tip = {1e3*r['w_tip']:.2f} mm vs. {e['w_tip_mm']} mm (v1); max |sigma|: "
-        + ", ".join(f"{k} {p[k]['max_sigma']/1e6:.2f} MPa" for k in PARTS) + "; max |tau_y|: "
-        + ", ".join(f"{k} {p[k]['max_tau_y']/1e6:.3f} MPa" for k in PARTS) + f"; mass {r['mass']:.3f} kg")
+    geometry = geometry_callable(models, e["c_r_mm"], e["TR"], e["tf_rel_root"])
 
-    return pd.DataFrame(rows), fits, vc, (main_st, models, materials, cl, cd)
+    def summary(r):
+        p = r["parts"]
+        return (f"w_tip = {1e3*r['w_tip']:.2f} mm; max |sigma|: "
+                + ", ".join(f"{k} {p[k]['max_sigma']/1e6:.2f} MPa" for k in PARTS) + "; max |tau_y|: "
+                + ", ".join(f"{k} {p[k]['max_tau_y']/1e6:.3f} MPa" for k in PARTS) + f"; mass {r['mass']:.3f} kg")
+
+    if config["airfoil_name"] == DEFAULT_AIRFOIL:
+        ## v1's reference used NACA 4412 and the stand-in loads with alpha0 = -4 deg
+        cl1, cd1 = schrenk_aero(alpha0_deg=-4.0)
+        r = bending_response_v3(e["c_r_mm"], e["L_mm"], e["TR"], geometry, materials, cl1, cd1, **FLIGHT)
+        add("v1 coupling example reproduced from the primary models (w_tip)", abs(1e3 * r["w_tip"] / e["w_tip_mm"] - 1),
+            5e-3, f"{summary(r)} (v1: w_tip = {e['w_tip_mm']} mm, alpha0 = -4 deg)")
+    else:
+        r = bending_response_v3(e["c_r_mm"], e["L_mm"], e["TR"], geometry, materials, cl, cd, **FLIGHT)
+        add(f"example console (v1 geometry), {config['airfoil_name']}: no reference", np.nan, np.nan,
+            f"{summary(r)}; alpha0 = {alpha0:.2f} deg")
+
+    return pd.DataFrame(rows), fits, vc, (main_st, models, materials, cl, cd, config, alpha0)
 
 
 ## Figures
@@ -282,7 +304,7 @@ def plot_fit_errors(fits, figures_dir):
     save(fig, figures_dir, "v3_fit_errors.png")
 
 
-def plot_example(models, materials, cl, cd, figures_dir):
+def plot_example(models, materials, cl, cd, figures_dir, airfoil="", alpha0=None):
     e = V1_EXAMPLE
     r = bending_response_v3(e["c_r_mm"], e["L_mm"], e["TR"],
                             geometry_callable(models, e["c_r_mm"], e["TR"], e["tf_rel_root"]),
@@ -302,24 +324,29 @@ def plot_example(models, materials, cl, cd, figures_dir):
     axes[1].legend(loc="lower left")
     for ax in axes:
         ax.set_xlabel("η = z / L")
-    fig.suptitle(f"v1 example composed from the primary models with plywood/XPS: cr = {e['c_r_mm']:.0f} mm, "
+    fig.suptitle(f"{airfoil}, v1 example geometry from the primary models with plywood/XPS: cr = {e['c_r_mm']:.0f} mm, "
                  f"L = {e['L_mm']:.0f} mm, TR = {e['TR']}, tf/cr = {100*e['tf_rel_root']:g} %, V = {e['velocity']:g} m/s, "
-                 f"α = {e['alpha_deg']:g}° (STAND-IN Schrenk aerodynamics)", x=0.01, ha="left", color=INK, fontsize=9)
+                 f"α = {e['alpha_deg']:g}° (STAND-IN Schrenk aerodynamics, α0 = {alpha0:.2f}°)",
+                 x=0.01, ha="left", color=INK, fontsize=9)
     fig.tight_layout()
     save(fig, figures_dir, "v3_example_stresses.png")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--results", default=os.path.join(HERE, "results", "v3"))
+    parser.add_argument("--results", default=None,
+                        help="results folder (default: the run_doe_v3.py folder of --airfoil, e.g. results/v3/)")
+    parser.add_argument("--airfoil", default=DEFAULT_AIRFOIL, help="selects the default results folder")
+    parser.add_argument("--smoke", action="store_true", help="the smoke results of --airfoil")
     args = parser.parse_args()
+    args.results = args.results or default_out_dir("v3", check_airfoil(DEFAULT_AIRFOIL_GROUP, args.airfoil), args.smoke)
 
     tables_dir = os.path.join(args.results, "tables")
     figures_dir = os.path.join(args.results, "figures")
     os.makedirs(tables_dir, exist_ok=True)
     os.makedirs(figures_dir, exist_ok=True)
 
-    acc, fits, vc, (main_st, models, materials, cl, cd) = acceptance(args.results)
+    acc, fits, vc, (main_st, models, materials, cl, cd, config, alpha0) = acceptance(args.results)
     acc.to_csv(os.path.join(tables_dir, "acceptance.csv"), index=False)
     fits.to_csv(os.path.join(tables_dir, "fit_errors.csv"), index=False)
     vc.to_csv(os.path.join(tables_dir, "validation_consoles.csv"), index=False)
@@ -333,7 +360,7 @@ def main():
     setup_style()
     plot_components(main_st, figures_dir)
     plot_fit_errors(fits, figures_dir)
-    plot_example(models, materials, cl, cd, figures_dir)
+    plot_example(models, materials, cl, cd, figures_dir, config["airfoil_name"], alpha0)
 
 
 if __name__ == "__main__":

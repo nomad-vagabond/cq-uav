@@ -16,7 +16,7 @@ Writes to results/v3/datasets/:
 
 Usage (from the repository root):
 
-    .venv14/bin/python doe/twospar_doe/datasets_v3.py [--results doe/twospar_doe/results/v3]
+    .venv14/bin/python doe/twospar_doe/datasets_v3.py [--airfoil "NACA 2412"] [--smoke] [--results <folder>]
 """
 
 import argparse
@@ -28,6 +28,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 from coupling import PART_SET, SECTION_RIGIDITY, CONSOLE_V2, part_column
+from run_doe_v2 import DEFAULT_AIRFOIL, DEFAULT_AIRFOIL_GROUP, default_out_dir, check_airfoil
 from datasets_v2 import load_stage, COLUMN_NAMES, DESCRIPTIONS, SECTION_INPUTS, PLANFORM_INPUTS, CONSOLE_INPUTS
 
 
@@ -183,8 +184,12 @@ def readme(config, tables_):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--results", default=os.path.join(HERE, "results", "v3"))
+    parser.add_argument("--results", default=None,
+                        help="results folder (default: the run_doe_v3.py folder of --airfoil, e.g. results/v3/)")
+    parser.add_argument("--airfoil", default=DEFAULT_AIRFOIL, help="selects the default results folder")
+    parser.add_argument("--smoke", action="store_true", help="the smoke results of --airfoil")
     args = parser.parse_args()
+    args.results = args.results or default_out_dir("v3", check_airfoil(DEFAULT_AIRFOIL_GROUP, args.airfoil), args.smoke)
     out_dir = os.path.join(args.results, "datasets")
 
     config, consoles, stations = load_stage(args.results, "main")

@@ -20,6 +20,8 @@ Usage (from the repository root):
     .venv14/bin/python doe/twospar_doe/run_doe_v3.py --stage all --workers 12
     .venv14/bin/python doe/twospar_doe/run_doe_v3.py --stage all --workers 12 --eta-spacing adaptive
     .venv14/bin/python doe/twospar_doe/run_doe_v3.py --stage all --smoke    # -> results/v3_smoke/
+    .venv14/bin/python doe/twospar_doe/run_doe_v3.py --stage all --workers 12 --airfoil "NACA 2412"
+                                                                            # -> results/v3_naca2412/
 """
 
 import argparse
@@ -31,7 +33,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 from run_doe_v2 import (StudyConfigV2, GRIDS, ETA_SPACINGS, STAGES, PARTS, run_stage, load_airfoil,
-                        section_record_v2)                    ## run_doe_v2 also puts the repository on sys.path
+                        section_record_v2, DEFAULT_AIRFOIL, DEFAULT_AIRFOIL_GROUP, default_out_dir, check_airfoil)                    ## run_doe_v2 also puts the repository on sys.path
 
 import cadquery as cq
 from OCP.GProp import GProp_GProps
@@ -122,14 +124,20 @@ def main():
                              "or adaptive (the 23 refined stations of the 2026-12-17 run); "
                              "default: the preset's")
     parser.add_argument("--n-eta", type=int, default=None, help="number of uniform eta stations (default: the preset's)")
+    parser.add_argument("--airfoil", default=DEFAULT_AIRFOIL,
+                        help=f"airfoil name in the cquav collection, root and tip (default: {DEFAULT_AIRFOIL!r})")
+    parser.add_argument("--airfoil-group", default=DEFAULT_AIRFOIL_GROUP,
+                        help=f"airfoil group in the cquav collection (default: {DEFAULT_AIRFOIL_GROUP!r})")
     args = parser.parse_args()
+    args.airfoil = check_airfoil(args.airfoil_group, args.airfoil)
 
-    config = StudyConfigV2.from_grid(args.grid, args.eta_spacing, args.n_eta)
+    config = StudyConfigV2.from_grid(args.grid, args.eta_spacing, args.n_eta).with_airfoil(args.airfoil, args.airfoil_group)
     if args.smoke:
         config = config.smoke()
     print(f"Grid {config.grid}: {len(config.root_chords_mm)} c_r x {len(config.taper_ratios)} TR x "
           f"{len(config.rel_spar_thicknesses)} tf_rel_root x {len(config.etas)} eta ({config.eta_spacing})", flush=True)
-    out_dir = os.path.normpath(args.out or os.path.join(HERE, "results", "v3_smoke" if args.smoke else "v3"))
+    out_dir = os.path.normpath(args.out or default_out_dir("v3", config.airfoil_name, args.smoke))
+    print(f"Airfoil {config.airfoil_name} -> {os.path.relpath(out_dir)}", flush=True)
 
     airfoil = load_airfoil(config)
     stages = STAGES if args.stage == "all" else (args.stage,)

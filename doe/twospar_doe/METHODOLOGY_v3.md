@@ -123,6 +123,11 @@ quantity has the exponent 0 in $L$. This holds as long as:
 The v2 run confirmed the independence from $L$ to $5 \cdot 10^{-7}$ (v2, section 7). $L$
 enters only through $dz = L\, d\eta$ when integrating along the span.
 
+**Geometry source.** Every geometric response is measured on CAD solids, not on an analytic
+idealisation of the section. Only the planform columns are written from the formulas above.
+Section 2.11 describes how the solids are built and cut and how the properties are
+integrated, with the tolerances involved. Section 3.6 describes the two-spar build.
+
 **$c_r$ is an explicit input.** For a family whose structure scales with the chord, every
 section quantity of length dimension $p$ grows as $c_r^p$. $c_r$ is kept as an input
 anyway, for three reasons:
@@ -538,6 +543,120 @@ $5 \cdot 10^6$ across the two-spar grid. Fitters with an absolute tolerance lose
 values: scale each response to $O(1)$ before fitting, or check the relative fit error per
 model. v2 found a 2 % error on the webs' own $I_y$ from exactly this (v2, section 7).
 
+### 2.11 Geometry source: CAD construction and property extraction
+
+The datasets come from CAD solids built with CadQuery on the OpenCascade (OCC) kernel, the
+same solids that can be exported to STEP. This section describes, step by step, how a
+response value is obtained, and what limits its accuracy.
+
+**1. Airfoil curve.** The profile is the airfoil's SplineCloud curve: a parametric B-spline
+fitted to the tabulated coordinates of the airfoil collection. For NACA 4412 and 2412 it is
+a single cubic B-spline with 13 control points. The control points are
+scaled by the chord and passed to OCC unchanged (`Geom_BSplineCurve`), so the CAD profile is
+exactly the fitted spline. Consequences:
+
+- The spline approximates the coordinates; it does not interpolate them. Its leading edge
+  can lie slightly ahead of $x = 0$: for NACA 2412 the foam's `x min` is $-5 \cdot 10^{-4}\,c$.
+  This is part of the geometry and scales with the chord like any other position.
+- The curve is open at the trailing edge, at $y = \pm 0.13\,\%\,c$. The sketch closes it
+  with a straight segment, so the trailing edge is blunt with a thickness of $0.26\,\%\,c$.
+  This matches the finite trailing edge of the NACA thickness formula.
+
+**2. Lofting.** The root and tip profiles are placed in planes parallel to the root, at
+$z = 0$ and $z = L$, with the tip leading edge moved aft by $a\,(c_r - c_\mathrm{tip})$. They
+are joined by a loft through these two sections (`loft()`, not ruled). With two sections of
+the same B-spline, the lofted surface is linear between the two profiles. Every
+intermediate section is then the airfoil scaled to $c(\eta)$ and placed at
+$x_\mathrm{LE}(\eta)$, which is the assumption behind leaving $L$ out (2.1). The data confirm
+it: the total section area divided by $c(\eta)^2$ is constant along the span to
+$2.8 \cdot 10^{-5}$, and the size check shows no dependence on $L$ to $2 \cdot 10^{-7}$.
+
+**3. Parts.** The structural parts are built from the airfoil body with boolean operations
+(OCC's general fuse: intersection and cut). The family sheet gives the rules (two-spar:
+3.6). Booleans work with OCC's absolute tolerances, of the order of $10^{-7}$ mm for
+coincident geometry.
+
+**4. Section cut.** At each station the solids of every part are intersected with an
+unbounded plane $z = \eta L$ parallel to the root. The result is a set of planar faces per
+part (two-spar: one face per web, three for the foam). At $\eta = 0$ and $\eta = 1$ the cut
+plane is moved $10^{-6} L$ into the body ($10^{-3}$ mm for $L = 1000$ mm). A cut exactly on an
+end face is ill-defined for the boolean. A response that grows as $c^p$ changes by
+$p\,(1 - \mathrm{TR})/\mathrm{TR} \cdot 10^{-6}$ at the tip: at most $1.6 \cdot 10^{-5}$, for the
+second moments ($p = 4$) at $\mathrm{TR} = 0.2$.
+
+**5. Area, centroid and second moments.** For each face, OCC integrates over the surface
+(`BRepGProp.SurfaceProperties`) and returns:
+
+- the area $A$ and the centroid $(x_c, y_c)$;
+- the matrix of inertia about the face's own centroid. For a face normal to $z$, its
+  diagonal terms are $I_x = \int (y - y_c)^2\, dA$ and $I_y = \int (x - x_c)^2\, dA$. Its
+  off-diagonal term is the product moment with OCC's sign convention,
+  $-\int (x - x_c)(y - y_c)\, dA$, which the code negates.
+
+The integration is Gaussian over the face's parameter domain, with the order set by the
+degree of the boundary curves. A part made of several faces is combined with the
+parallel-axis theorem about the part's centroid. Positions are converted to the dataset
+frame by subtracting the local leading edge, $x - x_\mathrm{LE}(\eta)$. There is no twist
+or dihedral, so $y$ is unchanged.
+
+**6. Bounding box.** The extreme fibres `x min`, `x max`, `y min`, `y max` come from the
+optimal bounding box of the part's faces (`BRepBndLib.AddOptimal`). This box is computed
+from the exact geometry, not from a tessellation, so it carries no added margin. For
+example, a web edge at $37.3125$ mm is returned as $37.3124999$ mm.
+
+**7. Shear geometry.** For each face of a part, with $(x_c, y_c)$ the centroid of the whole
+part:
+
+- `Q upper`: the face is intersected with a rectangle covering everything above
+  $y = y_c$, padded by 10 % of the part's extent plus 1 mm. The area and centroid of the
+  result give its first moment about $y = y_c$.
+- `Q aft`: the same, with a rectangle covering everything aft of $x = x_c$.
+- `b`, `h`: the face is intersected with the straight line $y = y_c$ (for `h`: $x = x_c$).
+  The lengths of the resulting segments are measured with OCC's curve integration
+  (`BRepGProp.LinearProperties`).
+
+The contributions of all faces of the part are summed. This is the same intersection
+machinery as the section cut, so it carries the same absolute tolerances. Checks:
+
+- For the webs, `b` equals the spar thickness to $10^{-6}$.
+- On a real foam section, `Q upper` balances the first moment of the area below the axis
+  to $8 \cdot 10^{-5}$.
+
+**8. Mass and centre of gravity.** The console mass, its spar and foam shares and the CAD
+centre of gravity come from volume integration of each solid
+(`BRepGProp.VolumeProperties`). This uses adaptive integration with the relative tolerance
+`VOLUME_INTEGRATION_TOLERANCE` $= 10^{-6}$. The default `Solid.Volume()` integrates with a
+fixed order and is inaccurate on the lofted B-spline bodies: up to $-28\,\%$ for the airfoil
+body of a straight console. The weighed mass agrees with the integral of the section
+masses $m'$ to $10^{-5}$ (2.10).
+
+**9. Analytic values.** Only these responses are written from formulas rather than
+measured on the CAD sections:
+
+- `chord`, from $c_r[1 - (1 - \mathrm{TR})\eta]$;
+- `x LE`, from $a\,c_r(1 - \mathrm{TR})\eta$.
+
+Both are exact by construction of the loft (step 2). The closed-form expressions in the
+family sheets (web edges, rectangle shear, camber-slope product moment, tubes) are used only
+as checks of the measured data.
+
+**10. What limits the accuracy.** Most error sources are far below the fit error of the
+models:
+
+- **OCC's absolute tolerances.** They act on the booleans, the section cut and the
+  integration. Relative to a response, they matter most for the smallest consoles and the
+  smallest responses, such as the foam's second moments at the tip of a strongly tapered
+  console. They show up as deviations from the exact $c_r^p$ scaling law of
+  $4 \cdot 10^{-5}$ – $1.7 \cdot 10^{-4}$, worst at $c_r = 150$ mm. The share of each source
+  (boolean, cut, Gaussian integration) has not been isolated.
+- **End-plane shift** at $\eta = 0$ and 1: at most $1.6 \cdot 10^{-5}$ relative (step 4).
+- **Composition round-off:** the transformed section composed from the extracted part data
+  reproduces the CAD composite to $7 \cdot 10^{-16}$.
+
+The accuracy of a reused result is therefore set by the fit of the models between grid
+points, up to $8 \cdot 10^{-4}$ (3.5), and by the beam idealisation (2.8). The CAD data
+themselves are not the limiting factor.
+
 ## 3. Family sheet: two-spar console
 
 ### 3.1 Parts and constants
@@ -663,6 +782,26 @@ The taper ratio spans $0.2 \le \mathrm{TR} \le 1$ in every stage: the grid level
 and the validation consoles, which are drawn inside the grid's range. Both presets build at
 $L_\mathrm{ref} = 1000$ mm. Both add 16 size-check consoles (the
 corners at $L = 500$ and 2000 mm) and 20 Latin-hypercube validation consoles.
+
+### 3.6 Two-spar build in CAD
+
+How `TwoSparWingConsole` builds the parts (steps 2–3 of 2.11):
+
+- **Airfoil body:** the loft of the root and tip profiles, with no shell, twist or dihedral.
+- **Spar boxes:** for each spar, a loft between two rectangles, of width $t$ (the spar
+  thickness) and height $2\,c_r$. The rectangles are centred at $x = x_\mathrm{ch}\,c_r$ in the
+  root plane and at $x = x_\mathrm{LE}(1) + x_\mathrm{ch}\,c_\mathrm{tip}$ in the tip plane, with
+  $x_\mathrm{ch} = 0.25$ (front) or $0.70$ (rear). Between the two planes, the spar centre
+  moves linearly, as $x_\mathrm{LE}(\eta) + x_\mathrm{ch}\,c(\eta)$. So at every station the web is
+  centred at the same chord fraction, and its width in the section plane is exactly $t$:
+  the spar thickness is constant along the span and measured along $x$. The box faces are
+  planar. The box is taller than any section, so the airfoil surfaces trim it.
+- **Webs:** each spar box intersected with the airfoil body. The top and bottom of each web
+  therefore follow the real upper and lower surfaces. This is why a web's own $I_{xy}$ is
+  not zero but $I_y$ times the camber-line slope at the web: positive at the front spar
+  and negative at the rear spar for NACA 2412 and 4412.
+- **Foam:** the airfoil body with both spar boxes cut out. Its section has three faces:
+  ahead of the front spar, between the spars, and behind the rear spar.
 
 ## 4. Family sheet: tubed console (outline)
 
